@@ -1,0 +1,160 @@
+:root {
+  color: #172033;
+  background:
+    radial-gradient(circle at top left, rgba(255, 214, 102, 0.35), transparent 28%),
+    linear-gradient(160deg, #f4f0e8 0%, #dfe8f1 48%, #eef3f6 100%);
+  font-family: "Segoe UI", "PingFang SC", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.app-shell {
+  min-height: 100vh;
+  background: transparent;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(15, 23, 42, 0.82);
+  backdrop-filter: blur(12px);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.brand {
+  color: #fff8df;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.brand-subtitle {
+  color: rgba(255, 248, 223, 0.75);
+}
+
+.app-content {
+  padding: 40px 24px 64px;
+  max-width: 1200px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.hero {
+  padding: 72px 0 40px;
+}
+
+.hero-title {
+  max-width: 840px;
+  margin: 0 !important;
+  font-size: clamp(2.4rem, 5vw, 4.8rem) !important;
+  line-height: 1.05 !important;
+}
+
+.hero-text {
+  max-width: 720px;
+  font-size: 1.05rem;
+}
+
+.page-alert {
+  margin-bottom: 16px;
+}
+
+.panel-card {
+  height: 100%;
+  border-radius: 20px;
+  border: 1px solid rgba(23, 32, 51, 0.08);
+  box-shadow: 0 12px 32px rgba(23, 32, 51, 0.08);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.panel-card .ant-card-body {
+  height: calc(100% - 57px);
+}
+
+.panel-card .ant-form .ant-btn + .ant-btn,
+.secondary-action {
+  margin-top: 12px;
+}
+
+.file-button-label {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+}
+
+.file-input {
+  display: none;
+}
+
+.center-box {
+  min-height: 160px;
+  display: grid;
+  place-items: center;
+}
+
+.library-item,
+.document-item,
+.chunk-item {
+  border-radius: 14px;
+  padding: 12px !important;
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.2s ease;
+}
+
+.library-item:hover,
+.document-item:hover {
+  background: rgba(0, 95, 115, 0.08);
+  transform: translateY(-1px);
+}
+
+.library-item.active,
+.document-item.active {
+  background: rgba(0, 95, 115, 0.14);
+  border: 1px solid rgba(0, 95, 115, 0.12);
+}
+
+.library-meta,
+.full-width {
+  width: 100%;
+}
+
+.document-preview,
+.chunk-content {
+  white-space: pre-wrap;
+  margin-bottom: 0 !important;
+}
+
+.document-preview {
+  max-height: 180px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.chunk-item {
+  cursor: default;
+  background: rgba(244, 240, 232, 0.7);
+}
+
+@media (max-width: 768px) {
+  .app-content {
+    padding: 24px 16px 48px;
+  }
+
+  .hero {
+    padding-top: 32px;
+  }
+}
