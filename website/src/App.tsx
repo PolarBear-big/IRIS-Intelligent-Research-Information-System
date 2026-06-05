@@ -1,45 +1,63 @@
 import {
+  AppstoreOutlined,
   BookOutlined,
   DeleteOutlined,
   EditOutlined,
-  FileTextOutlined,
+  FileAddOutlined,
   FolderOpenOutlined,
+  MessageOutlined,
+  MoreOutlined,
   PlusOutlined,
-  ReloadOutlined,
+  SearchOutlined,
 } from "@ant-design/icons";
+import type { MenuProps } from "antd";
 import {
   Alert,
   App as AntdApp,
   Button,
   Card,
-  Col,
+  Dropdown,
   Empty,
   Form,
   Input,
   Layout,
   List,
-  Popconfirm,
-  Radio,
-  Row,
+  Menu,
+  Modal,
+  Pagination,
+  Select,
   Space,
   Spin,
-  Statistic,
-  Tag,
+  Switch,
+  Table,
+  Tooltip,
   Typography,
 } from "antd";
-import { ChangeEvent, useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
-const { Header, Content } = Layout;
+const { Header, Content, Sider } = Layout;
 const { Title, Paragraph, Text } = Typography;
 const { TextArea } = Input;
 
+type PagePath = "/" | "/index" | "/list/app" | "/list/knowlege" | "/detail/knowlege";
+type NavKey = "chat" | "apps" | "knowledge";
+type SourceFormat = "manual" | "markdown" | "pdf";
 type ChunkLabel = "source" | "note";
-type SourceFormat = "manual" | "markdown";
+type DocumentStatus = "processing" | "completed" | "failed";
+
+type RouteState =
+  | { path: "/" }
+  | { path: "/index" }
+  | { path: "/list/app" }
+  | { path: "/list/knowlege" }
+  | { path: "/detail/knowlege"; datasetId: number | null };
 
 type LibrarySummary = {
   id: number;
   name: string;
   description: string;
+  index_model: string;
   created_at: string;
   document_count: number;
   chunk_count: number;
@@ -51,40 +69,37 @@ type DocumentSummary = {
   title: string;
   source_type: ChunkLabel;
   source_format: SourceFormat;
+  processing_status: DocumentStatus;
+  processing_error?: string | null;
+  is_enabled: boolean;
   created_at: string;
   chunk_count: number;
-};
-
-type ChunkRecord = {
-  id: number;
-  chunk_index: number;
-  label: ChunkLabel;
-  content: string;
-  created_at: string;
 };
 
 type LibraryDetail = LibrarySummary & {
   documents: DocumentSummary[];
 };
 
-type DocumentDetail = DocumentSummary & {
-  content: string;
-  chunks: ChunkRecord[];
-};
-
-type LibraryFormValues = {
+type CreateLibraryValues = {
   name: string;
+  index_model: string;
   description: string;
 };
 
-type DocumentFormValues = {
+type CreateDocumentValues = {
   title: string;
-  label: ChunkLabel;
-  source_format: SourceFormat;
   content: string;
+  label: ChunkLabel;
 };
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
+const PAGE_SIZE = 8;
+
+const navItems: Array<{ key: NavKey; label: string; icon: ReactNode }> = [
+  { key: "chat", label: "聊天", icon: <MessageOutlined /> },
+  { key: "apps", label: "应用", icon: <AppstoreOutlined /> },
+  { key: "knowledge", label: "知识库", icon: <BookOutlined /> },
+];
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -107,13 +122,48 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+function getRoute(): RouteState {
+  const url = new URL(window.location.href);
+  if (url.pathname === "/detail/knowlege") {
+    const datasetId = Number(url.searchParams.get("datasetId"));
+    return {
+      path: "/detail/knowlege",
+      datasetId: Number.isFinite(datasetId) ? datasetId : null,
+    };
+  }
+  if (url.pathname === "/list/app") {
+    return { path: "/list/app" };
+  }
+  if (url.pathname === "/list/knowlege") {
+    return { path: "/list/knowlege" };
+  }
+  if (url.pathname === "/index") {
+    return { path: "/index" };
+  }
+  return { path: "/" };
+}
+
+function navigateTo(path: PagePath, datasetId?: number) {
+  const url =
+    path === "/detail/knowlege" && datasetId
+      ? `/detail/knowlege?datasetId=${datasetId}`
+      : path;
+  window.history.pushState({}, "", url);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+function navKeyToRoute(key: NavKey): "/list/app" | "/list/knowlege" {
+  if (key === "knowledge") {
+    return "/list/knowlege";
+  }
+  return "/list/app";
+}
+
 function formatDate(value: string): string {
-  return new Date(value).toLocaleString("zh-CN", {
+  return new Date(value).toLocaleDateString("zh-CN", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
   });
 }
 
@@ -121,629 +171,904 @@ function stripMarkdownExtension(filename: string): string {
   return filename.replace(/\.md$/i, "");
 }
 
-function AppContent() {
+function LandingPage() {
+  return (
+    <Layout className="landing-shell">
+      <Header className="landing-header">
+        <div className="nav-inner">
+          <div className="nav-logo-placeholder" aria-label="logo placeholder" />
+          <Space size={28} className="nav-actions">
+            <Text className="nav-link">社区</Text>
+            <Text className="nav-link">登录</Text>
+            <Button className="primary-cta" type="primary" onClick={() => navigateTo("/list/app")}>
+              立即开始
+            </Button>
+          </Space>
+        </div>
+      </Header>
+
+      <Content className="landing-content">
+        <section className="hero-block">
+          <Title className="hero-title">让AI更懂你的知识</Title>
+          <Paragraph className="hero-subtitle">基于LLM大模型的科研助手</Paragraph>
+          <Button
+            className="primary-cta hero-cta"
+            type="primary"
+            size="large"
+            onClick={() => navigateTo("/list/app")}
+          >
+            立即开始
+          </Button>
+        </section>
+      </Content>
+    </Layout>
+  );
+}
+
+function WorkspaceNav(props: { activeNav: NavKey; onChange: (key: NavKey) => void }) {
+  return (
+    <Sider width={112} className="workspace-sider">
+      <div className="workspace-sider-inner">
+        {navItems.map((item) => {
+          const active = item.key === props.activeNav;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={active ? "nav-tile active" : "nav-tile"}
+              onClick={() => props.onChange(item.key)}
+            >
+              <span className="nav-tile-icon">{item.icon}</span>
+              <span className="nav-tile-label">{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </Sider>
+  );
+}
+
+function LibraryCreateModal(props: {
+  open: boolean;
+  initialValues?: CreateLibraryValues;
+  title: string;
+  confirmText: string;
+  loading: boolean;
+  onCancel: () => void;
+  onSubmit: (values: CreateLibraryValues) => Promise<void>;
+}) {
+  const [form] = Form.useForm<CreateLibraryValues>();
+
+  useEffect(() => {
+    if (props.open) {
+      form.setFieldsValue(
+        props.initialValues ?? {
+          name: "",
+          index_model: "text-embedding-3-large",
+          description: "",
+        }
+      );
+    }
+  }, [props.open, props.initialValues, form]);
+
+  return (
+    <Modal
+      open={props.open}
+      onCancel={props.onCancel}
+      footer={null}
+      centered
+      destroyOnHidden
+      className="create-library-modal"
+    >
+      <div className="modal-header">
+        <Title level={4} className="modal-title">
+          {props.title}
+        </Title>
+      </div>
+
+      <Form form={form} layout="vertical" onFinish={(values) => void props.onSubmit(values)}>
+        <Form.Item label="知识库名称" name="name" rules={[{ required: true, message: "请输入知识库名称" }]}>
+          <Input placeholder="例如：机器学习文献库" size="large" />
+        </Form.Item>
+        <Form.Item label="索引模型" name="index_model" rules={[{ required: true, message: "请选择索引模型" }]}>
+          <Select
+            size="large"
+            options={[
+              { value: "text-embedding-3-large", label: "text-embedding-3-large" },
+              { value: "text-embedding-3-small", label: "text-embedding-3-small" },
+              { value: "bge-m3", label: "bge-m3" },
+            ]}
+          />
+        </Form.Item>
+        <Form.Item label="知识库介绍" name="description">
+          <TextArea rows={4} placeholder="这个知识库还没有介绍~" />
+        </Form.Item>
+
+        <div className="modal-actions">
+          <Button size="large" onClick={props.onCancel}>
+            取消
+          </Button>
+          <Button className="primary-cta modal-confirm" type="primary" size="large" htmlType="submit" loading={props.loading}>
+            {props.confirmText}
+          </Button>
+        </div>
+      </Form>
+    </Modal>
+  );
+}
+
+function ListPage(props: { activeNav: NavKey }) {
   const { message } = AntdApp.useApp();
   const [libraries, setLibraries] = useState<LibrarySummary[]>([]);
-  const [librariesLoading, setLibrariesLoading] = useState(true);
-  const [selectedLibraryId, setSelectedLibraryId] = useState<number | null>(null);
-  const [selectedLibrary, setSelectedLibrary] = useState<LibraryDetail | null>(null);
-  const [selectedDocument, setSelectedDocument] = useState<DocumentDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [documentLoading, setDocumentLoading] = useState(false);
-  const [submittingLibrary, setSubmittingLibrary] = useState(false);
-  const [submittingDocument, setSubmittingDocument] = useState(false);
-  const [pageError, setPageError] = useState<string | null>(null);
-  const [importingMarkdown, setImportingMarkdown] = useState(false);
-  const [libraryForm] = Form.useForm<LibraryFormValues>();
-  const [documentForm] = Form.useForm<DocumentFormValues>();
+  const [loadingLibraries, setLoadingLibraries] = useState(false);
+  const [librariesError, setLibrariesError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingLibrary, setEditingLibrary] = useState<LibrarySummary | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  async function loadLibraries(preserveSelection = true) {
-    setLibrariesLoading(true);
-    setPageError(null);
+  async function loadLibraries() {
+    setLoadingLibraries(true);
+    setLibrariesError(null);
     try {
       const items = await apiRequest<LibrarySummary[]>("/api/libraries");
       setLibraries(items);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "加载知识库失败";
+      setLibrariesError(errorMessage);
+      message.error(errorMessage);
+    } finally {
+      setLoadingLibraries(false);
+    }
+  }
 
-      if (items.length === 0) {
-        setSelectedLibraryId(null);
-        setSelectedLibrary(null);
-        setSelectedDocument(null);
-        return;
+  useEffect(() => {
+    if (props.activeNav === "knowledge") {
+      void loadLibraries();
+    }
+  }, [props.activeNav]);
+
+  async function handleSubmitLibrary(values: CreateLibraryValues) {
+    setSubmitting(true);
+    try {
+      if (editingLibrary) {
+        await apiRequest<LibrarySummary>(`/api/libraries/${editingLibrary.id}`, {
+          method: "PUT",
+          body: JSON.stringify(values),
+        });
+        message.success("知识库已更新");
+      } else {
+        await apiRequest<LibrarySummary>("/api/libraries", {
+          method: "POST",
+          body: JSON.stringify(values),
+        });
+        message.success("知识库创建成功");
       }
-
-      if (preserveSelection && selectedLibraryId !== null) {
-        const stillExists = items.some((item) => item.id === selectedLibraryId);
-        if (stillExists) {
-          return;
-        }
-      }
-
-      setSelectedLibraryId(items[0].id);
-    } catch (error) {
-      setPageError(error instanceof Error ? error.message : "无法加载知识库列表");
-    } finally {
-      setLibrariesLoading(false);
-    }
-  }
-
-  async function loadLibraryDetail(libraryId: number) {
-    setDetailLoading(true);
-    setSelectedDocument(null);
-    try {
-      const detail = await apiRequest<LibraryDetail>(`/api/libraries/${libraryId}`);
-      setSelectedLibrary(detail);
-    } catch (error) {
-      setPageError(error instanceof Error ? error.message : "无法加载知识库详情");
-    } finally {
-      setDetailLoading(false);
-    }
-  }
-
-  async function loadDocumentDetail(libraryId: number, documentId: number) {
-    setDocumentLoading(true);
-    try {
-      const detail = await apiRequest<DocumentDetail>(
-        `/api/libraries/${libraryId}/documents/${documentId}`
-      );
-      setSelectedDocument(detail);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "无法加载文档详情");
-    } finally {
-      setDocumentLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void loadLibraries(false);
-  }, []);
-
-  useEffect(() => {
-    if (selectedLibraryId === null) {
-      setSelectedLibrary(null);
-      setSelectedDocument(null);
-      libraryForm.resetFields();
-      return;
-    }
-    void loadLibraryDetail(selectedLibraryId);
-  }, [selectedLibraryId, libraryForm]);
-
-  useEffect(() => {
-    if (selectedLibrary) {
-      libraryForm.setFieldsValue({
-        name: selectedLibrary.name,
-        description: selectedLibrary.description,
-      });
-    }
-  }, [selectedLibrary, libraryForm]);
-
-  useEffect(() => {
-    if (selectedDocument) {
-      documentForm.setFieldsValue({
-        title: selectedDocument.title,
-        label: selectedDocument.source_type,
-        source_format: selectedDocument.source_format,
-        content: selectedDocument.content,
-      });
-      return;
-    }
-
-    documentForm.resetFields();
-    documentForm.setFieldsValue({ label: "source", source_format: "manual" });
-  }, [selectedDocument, documentForm]);
-
-  async function handleMarkdownFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-
-    if (!file) {
-      return;
-    }
-
-    setImportingMarkdown(true);
-    try {
-      const content = await file.text();
-      documentForm.setFieldsValue({
-        title: stripMarkdownExtension(file.name),
-        label: "source",
-        source_format: "markdown",
-        content,
-      });
-      setSelectedDocument(null);
-      message.success(`已载入 Markdown 文件 ${file.name}`);
-    } catch {
-      message.error("读取 Markdown 文件失败");
-    } finally {
-      setImportingMarkdown(false);
-    }
-  }
-
-  async function handleCreateLibrary(values: LibraryFormValues) {
-    setSubmittingLibrary(true);
-    try {
-      const created = await apiRequest<LibrarySummary>("/api/libraries", {
-        method: "POST",
-        body: JSON.stringify(values),
-      });
-      message.success(`知识库 ${created.name} 已创建`);
-      await loadLibraries(false);
-      setSelectedLibraryId(created.id);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "创建知识库失败");
-    } finally {
-      setSubmittingLibrary(false);
-    }
-  }
-
-  async function handleSaveLibrary(values: LibraryFormValues) {
-    if (selectedLibraryId === null) {
-      await handleCreateLibrary(values);
-      return;
-    }
-
-    setSubmittingLibrary(true);
-    try {
-      const updated = await apiRequest<LibrarySummary>(`/api/libraries/${selectedLibraryId}`, {
-        method: "PUT",
-        body: JSON.stringify(values),
-      });
-      message.success(`知识库 ${updated.name} 已更新`);
+      setModalOpen(false);
+      setEditingLibrary(null);
       await loadLibraries();
-      await loadLibraryDetail(updated.id);
     } catch (error) {
-      message.error(error instanceof Error ? error.message : "更新知识库失败");
+      message.error(error instanceof Error ? error.message : "知识库保存失败");
     } finally {
-      setSubmittingLibrary(false);
+      setSubmitting(false);
     }
   }
 
-  async function handleDeleteLibrary() {
-    if (selectedLibraryId === null) {
-      return;
-    }
-
+  async function handleDeleteLibrary(libraryId: number) {
     try {
-      await apiRequest<void>(`/api/libraries/${selectedLibraryId}`, {
-        method: "DELETE",
-      });
+      await apiRequest<void>(`/api/libraries/${libraryId}`, { method: "DELETE" });
       message.success("知识库已删除");
-      await loadLibraries(false);
+      await loadLibraries();
     } catch (error) {
       message.error(error instanceof Error ? error.message : "删除知识库失败");
     }
   }
 
-  async function handleCreateDocument(values: DocumentFormValues) {
-    if (selectedLibraryId === null) {
-      message.warning("请先创建或选择知识库");
-      return;
-    }
-
-    setSubmittingDocument(true);
-    try {
-      const created = await apiRequest<DocumentDetail>(
-        `/api/libraries/${selectedLibraryId}/documents`,
-        {
-          method: "POST",
-          body: JSON.stringify(values),
-        }
-      );
-      message.success(`文档 ${created.title} 已导入`);
-      await loadLibraries();
-      await loadLibraryDetail(selectedLibraryId);
-      setSelectedDocument(created);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "导入文档失败");
-    } finally {
-      setSubmittingDocument(false);
-    }
+  function openCreateModal() {
+    setEditingLibrary(null);
+    setModalOpen(true);
   }
 
-  async function handleSaveDocument(values: DocumentFormValues) {
-    if (selectedLibraryId === null) {
-      message.warning("请先创建或选择知识库");
-      return;
-    }
-
-    if (selectedDocument === null) {
-      await handleCreateDocument(values);
-      return;
-    }
-
-    setSubmittingDocument(true);
-    try {
-      const updated = await apiRequest<DocumentDetail>(
-        `/api/libraries/${selectedLibraryId}/documents/${selectedDocument.id}`,
-        {
-          method: "PUT",
-          body: JSON.stringify(values),
-        }
-      );
-      message.success(`文档 ${updated.title} 已更新`);
-      await loadLibraries();
-      await loadLibraryDetail(selectedLibraryId);
-      setSelectedDocument(updated);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "更新文档失败");
-    } finally {
-      setSubmittingDocument(false);
-    }
+  function openEditModal(library: LibrarySummary) {
+    setEditingLibrary(library);
+    setModalOpen(true);
   }
 
-  async function handleDeleteDocument() {
-    if (selectedLibraryId === null || selectedDocument === null) {
-      return;
-    }
-
-    try {
-      await apiRequest<void>(
-        `/api/libraries/${selectedLibraryId}/documents/${selectedDocument.id}`,
-        { method: "DELETE" }
-      );
-      message.success("文档已删除");
-      setSelectedDocument(null);
-      await loadLibraries();
-      await loadLibraryDetail(selectedLibraryId);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : "删除文档失败");
-    }
-  }
-
-  const selectedLibrarySummary = libraries.find((item) => item.id === selectedLibraryId) ?? null;
-
-  return (
-    <Layout className="app-shell">
-      <Header className="app-header">
-        <div>
-          <div className="brand">IRIS</div>
-          <Text className="brand-subtitle">Knowledge Base Workspace</Text>
-        </div>
-        <Space>
-          <Tag color="gold">FastAPI + React</Tag>
-          <Button icon={<ReloadOutlined />} onClick={() => void loadLibraries()}>
-            刷新
+  function renderAppsPanel() {
+    return (
+      <section className="workspace-panel">
+        <div className="panel-header">
+          <Title level={3} className="panel-title">
+            我的应用
+          </Title>
+          <Button className="panel-action" icon={<PlusOutlined />}>
+            新建
           </Button>
-        </Space>
-      </Header>
-      <Content className="app-content">
-        <section className="hero">
-          <Tag color="cyan">知识库最小闭环</Tag>
-          <Title className="hero-title">先把文献知识库跑通，再叠加 RAG 与图谱能力</Title>
-          <Paragraph className="hero-text">
-            当前版本支持知识库创建、编辑、删除、文档录入、自动分块和 chunk 明细查看。
-          </Paragraph>
-        </section>
+        </div>
 
-        {pageError ? (
+        <div className="cards-grid">
+          <Card className="soft-card">
+            <Title level={4}>文献速读助手</Title>
+            <Paragraph>应用列表页已经成型，下一步可以继续把 Agent 创建能力接上。</Paragraph>
+          </Card>
+          <Card className="soft-card">
+            <Title level={4}>知识提炼助手</Title>
+            <Paragraph>布局遵循常见 Agent 工作台风格，右侧区后续可复用为应用详情区域。</Paragraph>
+          </Card>
+        </div>
+      </section>
+    );
+  }
+
+  function renderKnowledgePanel() {
+    return (
+      <section className="workspace-panel">
+        <div className="panel-header">
+          <Title level={3} className="panel-title">
+            我的知识库
+          </Title>
+          <Button className="panel-action" icon={<PlusOutlined />} onClick={openCreateModal}>
+            新建
+          </Button>
+        </div>
+
+        {librariesError ? (
           <Alert
             className="page-alert"
             type="error"
             showIcon
-            message="接口请求失败"
-            description={pageError}
+            message="知识库加载失败"
+            description={librariesError}
           />
         ) : null}
 
-        <Row gutter={[16, 16]} align="stretch">
-          <Col xs={24} lg={7}>
-            <Card
-              className="panel-card"
-              title={
-                <Space>
-                  <FolderOpenOutlined />
-                  <span>知识库列表</span>
-                </Space>
-              }
-              extra={<Text type="secondary">{libraries.length} 个</Text>}
-            >
-              {librariesLoading ? (
-                <div className="center-box">
-                  <Spin />
-                </div>
-              ) : libraries.length === 0 ? (
-                <Empty description="还没有知识库" />
-              ) : (
-                <List
-                  dataSource={libraries}
-                  renderItem={(item) => {
-                    const active = item.id === selectedLibraryId;
-                    return (
-                      <List.Item
-                        className={active ? "library-item active" : "library-item"}
-                        onClick={() => setSelectedLibraryId(item.id)}
-                      >
-                        <Space direction="vertical" size={4} className="library-meta">
-                          <Text strong>{item.name}</Text>
-                          <Text type="secondary">{item.description || "暂无描述"}</Text>
-                          <Space wrap size={[8, 8]}>
-                            <Tag color="blue">{item.document_count} 文档</Tag>
-                            <Tag color="geekblue">{item.chunk_count} chunks</Tag>
-                          </Space>
-                        </Space>
-                      </List.Item>
-                    );
-                  }}
-                />
-              )}
-            </Card>
+        {libraries.length === 0 && !loadingLibraries ? (
+          <div className="knowledge-empty">
+            <Text className="empty-text">还没有知识库，快去创建一个吧！</Text>
+          </div>
+        ) : (
+          <List
+            loading={loadingLibraries}
+            grid={{ gutter: 18, xs: 1, md: 2, xl: 3 }}
+            dataSource={libraries}
+            renderItem={(item) => {
+              const menuItems: MenuProps["items"] = [
+                {
+                  key: "edit",
+                  icon: <EditOutlined />,
+                  label: "编辑知识库",
+                  onClick: () => openEditModal(item),
+                },
+                {
+                  key: "delete",
+                  icon: <DeleteOutlined />,
+                  danger: true,
+                  label: "删除知识库",
+                  onClick: () => void handleDeleteLibrary(item.id),
+                },
+              ];
 
-            <Card
-              className="panel-card"
-              title={
-                <Space>
-                  {selectedLibrary ? <EditOutlined /> : <PlusOutlined />}
-                  <span>{selectedLibrary ? "编辑知识库" : "创建知识库"}</span>
-                </Space>
-              }
-              extra={
-                selectedLibrary ? (
-                  <Popconfirm
-                    title="删除当前知识库？"
-                    description="该操作会级联删除文档和 chunks。"
-                    okText="删除"
-                    cancelText="取消"
-                    onConfirm={() => void handleDeleteLibrary()}
+              return (
+                <List.Item>
+                  <Card
+                    className="soft-card knowledge-card clickable-card"
+                    onClick={() => navigateTo("/detail/knowlege", item.id)}
                   >
-                    <Button danger icon={<DeleteOutlined />}>
-                      删除
-                    </Button>
-                  </Popconfirm>
-                ) : null
-              }
-            >
-              <Form
-                form={libraryForm}
-                layout="vertical"
-                initialValues={{ name: "", description: "" }}
-                onFinish={(values) => void handleSaveLibrary(values)}
-              >
-                <Form.Item label="名称" name="name" rules={[{ required: true, message: "请输入名称" }]}>
-                  <Input placeholder="例如：多模态检索" />
-                </Form.Item>
-                <Form.Item label="描述" name="description">
-                  <TextArea rows={3} placeholder="说明知识库适用课题或场景" />
-                </Form.Item>
-                <Space.Compact block>
-                  <Button type="primary" htmlType="submit" loading={submittingLibrary}>
-                    {selectedLibrary ? "保存知识库" : "新建知识库"}
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      setSelectedLibraryId(null);
-                      setSelectedLibrary(null);
-                      setSelectedDocument(null);
-                      libraryForm.resetFields();
-                    }}
-                  >
-                    新建模式
-                  </Button>
-                </Space.Compact>
-              </Form>
-            </Card>
-          </Col>
-
-          <Col xs={24} lg={9}>
-            <Card
-              className="panel-card"
-              title={
-                <Space>
-                  <BookOutlined />
-                  <span>知识库概览</span>
-                </Space>
-              }
-            >
-              {detailLoading ? (
-                <div className="center-box">
-                  <Spin />
-                </div>
-              ) : selectedLibrary ? (
-                <Space direction="vertical" size="large" className="full-width">
-                  <div>
-                    <Title level={3}>{selectedLibrary.name}</Title>
-                    <Paragraph>{selectedLibrary.description || "暂无描述"}</Paragraph>
-                    <Text type="secondary">创建时间：{formatDate(selectedLibrary.created_at)}</Text>
-                  </div>
-
-                  <Row gutter={16}>
-                    <Col span={12}>
-                      <Statistic title="文档数" value={selectedLibrary.document_count} />
-                    </Col>
-                    <Col span={12}>
-                      <Statistic title="Chunk 数" value={selectedLibrary.chunk_count} />
-                    </Col>
-                  </Row>
-
-                  <div>
-                    <Text strong>文档清单</Text>
-                    {selectedLibrary.documents.length === 0 ? (
-                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无文档" />
-                    ) : (
-                      <List
-                        dataSource={selectedLibrary.documents}
-                        renderItem={(item) => (
-                          <List.Item
-                            className={
-                              item.id === selectedDocument?.id ? "document-item active" : "document-item"
-                            }
-                            onClick={() => void loadDocumentDetail(item.library_id, item.id)}
-                          >
-                            <Space direction="vertical" size={4} className="full-width">
-                              <Space wrap>
-                                <Text strong>{item.title}</Text>
-                                <Tag color={item.source_type === "source" ? "green" : "orange"}>
-                                  {item.source_type}
-                                </Tag>
-                              </Space>
-                              <Space wrap size={[8, 8]}>
-                                <Tag>{item.chunk_count} chunks</Tag>
-                                <Text type="secondary">{formatDate(item.created_at)}</Text>
-                              </Space>
-                            </Space>
-                          </List.Item>
-                        )}
-                      />
-                    )}
-                  </div>
-                </Space>
-              ) : (
-                <Empty description="请选择或创建知识库" />
-              )}
-            </Card>
-
-            <Card
-              className="panel-card"
-              title={
-                <Space>
-                  {selectedDocument ? <EditOutlined /> : <PlusOutlined />}
-                  <span>{selectedDocument ? "编辑文档" : "录入文档"}</span>
-                </Space>
-              }
-              extra={
-                selectedDocument ? (
-                  <Popconfirm
-                    title="删除当前文档？"
-                    description="删除后会同步清空它的 chunks。"
-                    okText="删除"
-                    cancelText="取消"
-                    onConfirm={() => void handleDeleteDocument()}
-                  >
-                    <Button danger icon={<DeleteOutlined />}>
-                      删除
-                    </Button>
-                  </Popconfirm>
-                ) : null
-              }
-            >
-              <Form
-                form={documentForm}
-                layout="vertical"
-                initialValues={{ title: "", label: "source", source_format: "manual", content: "" }}
-                onFinish={(values) => void handleSaveDocument(values)}
-              >
-                <Form.Item label="标题" name="title" rules={[{ required: true, message: "请输入标题" }]}>
-                  <Input placeholder="例如：RAG Survey 2024" />
-                </Form.Item>
-                <Form.Item label="标签" name="label">
-                  <Radio.Group
-                    options={[
-                      { label: "Source 原文", value: "source" },
-                      { label: "Note 笔记", value: "note" },
-                    ]}
-                    optionType="button"
-                    buttonStyle="solid"
-                  />
-                </Form.Item>
-                <Form.Item label="导入来源" name="source_format">
-                  <Radio.Group
-                    options={[
-                      { label: "手动录入", value: "manual" },
-                      { label: "Markdown", value: "markdown" },
-                    ]}
-                    optionType="button"
-                    buttonStyle="solid"
-                  />
-                </Form.Item>
-                <Form.Item
-                  label="内容"
-                  name="content"
-                  rules={[{ required: true, message: "请输入文档内容" }]}
-                >
-                  <TextArea
-                    rows={10}
-                    placeholder="当前按空行自动切分 chunk。后续可替换为 PDF/Markdown 导入与更细粒度切片。"
-                  />
-                </Form.Item>
-                <Button
-                  type="primary"
-                  htmlType="submit"
-                  loading={submittingDocument}
-                  disabled={selectedLibraryId === null}
-                  block
-                >
-                  {selectedDocument ? "保存文档" : "导入到当前知识库"}
-                </Button>
-                <Button className="secondary-action" block loading={importingMarkdown}>
-                  <label className="file-button-label">
-                    导入 Markdown 文件
-                    <input
-                      className="file-input"
-                      type="file"
-                      accept=".md,text/markdown"
-                      onChange={(event) => void handleMarkdownFileChange(event)}
-                    />
-                  </label>
-                </Button>
-                <Button
-                  className="secondary-action"
-                  disabled={selectedLibraryId === null}
-                  block
-                  onClick={() => {
-                    setSelectedDocument(null);
-                    documentForm.resetFields();
-                    documentForm.setFieldsValue({ label: "source", source_format: "manual" });
-                  }}
-                >
-                  新建文档
-                </Button>
-              </Form>
-            </Card>
-          </Col>
-
-          <Col xs={24} lg={8}>
-            <Card
-              className="panel-card"
-              title={
-                <Space>
-                  <FileTextOutlined />
-                  <span>文档与 Chunk 详情</span>
-                </Space>
-              }
-            >
-              {documentLoading ? (
-                <div className="center-box">
-                  <Spin />
-                </div>
-              ) : selectedDocument ? (
-                <Space direction="vertical" size="large" className="full-width">
-                  <div>
-                    <Space wrap>
-                      <Title level={4}>{selectedDocument.title}</Title>
-                      <Tag color={selectedDocument.source_type === "source" ? "green" : "orange"}>
-                        {selectedDocument.source_type}
-                      </Tag>
-                      <Tag>{selectedDocument.source_format}</Tag>
+                    <Space direction="vertical" size={10} className="knowledge-card-content">
+                      <Title level={4}>{item.name}</Title>
+                      <Text type="secondary">{item.description || "这个知识库还没有介绍~"}</Text>
+                      <Space size={10}>
+                        <span className="stat-pill">{item.document_count} 文档</span>
+                        <span className="stat-pill">{item.chunk_count} chunks</span>
+                      </Space>
+                      <div className="knowledge-card-footer">
+                        <Text type="secondary">{item.index_model}</Text>
+                        <div className="card-more-wrap" onClick={(event) => event.stopPropagation()}>
+                          <Dropdown menu={{ items: menuItems }} trigger={["click"]}>
+                            <Button type="text" className="more-button" icon={<MoreOutlined />} />
+                          </Dropdown>
+                        </div>
+                      </div>
                     </Space>
-                    <Paragraph className="document-preview">{selectedDocument.content}</Paragraph>
-                  </div>
+                  </Card>
+                </List.Item>
+              );
+            }}
+          />
+        )}
 
-                  <List
-                    header={<Text strong>切片结果</Text>}
-                    dataSource={selectedDocument.chunks}
-                    renderItem={(item) => (
-                      <List.Item className="chunk-item">
-                        <Space direction="vertical" size={6} className="full-width">
-                          <Space wrap>
-                            <Tag color={item.label === "source" ? "green" : "orange"}>
-                              {item.label}
-                            </Tag>
-                            <Tag>Chunk #{item.chunk_index}</Tag>
-                          </Space>
-                          <Paragraph className="chunk-content">{item.content}</Paragraph>
-                        </Space>
-                      </List.Item>
-                    )}
-                  />
-                </Space>
-              ) : selectedLibrarySummary ? (
-                <Empty description={`知识库「${selectedLibrarySummary.name}」中尚未选择文档`} />
-              ) : (
-                <Empty description="暂无文档详情" />
-              )}
-            </Card>
-          </Col>
-        </Row>
-      </Content>
+        <LibraryCreateModal
+          open={modalOpen}
+          initialValues={
+            editingLibrary
+              ? {
+                  name: editingLibrary.name,
+                  description: editingLibrary.description,
+                  index_model: editingLibrary.index_model,
+                }
+              : undefined
+          }
+          title={editingLibrary ? "编辑知识库" : "创建一个知识库"}
+          confirmText={editingLibrary ? "确认保存" : "确认创建"}
+          loading={submitting}
+          onCancel={() => {
+            setModalOpen(false);
+            setEditingLibrary(null);
+          }}
+          onSubmit={handleSubmitLibrary}
+        />
+      </section>
+    );
+  }
+
+  function renderChatPanel() {
+    return (
+      <section className="workspace-panel">
+        <div className="panel-header">
+          <Title level={3} className="panel-title">
+            聊天
+          </Title>
+        </div>
+        <div className="chat-placeholder">
+          <Empty description="聊天界面将在下一步接入" />
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <Layout className="workspace-shell">
+      <WorkspaceNav
+        activeNav={props.activeNav}
+        onChange={(key) => {
+          navigateTo(navKeyToRoute(key));
+        }}
+      />
+      <Layout className="workspace-main">
+        <Content className="workspace-content">
+          {props.activeNav === "apps" ? renderAppsPanel() : null}
+          {props.activeNav === "knowledge" ? renderKnowledgePanel() : null}
+          {props.activeNav === "chat" ? renderChatPanel() : null}
+        </Content>
+      </Layout>
     </Layout>
   );
+}
+
+function DetailPage(props: { datasetId: number | null }) {
+  const { message } = AntdApp.useApp();
+  const [library, setLibrary] = useState<LibraryDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [editingName, setEditingName] = useState(false);
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [documentModalOpen, setDocumentModalOpen] = useState(false);
+  const [documentSubmitting, setDocumentSubmitting] = useState(false);
+  const [documentForm] = Form.useForm<CreateDocumentValues>();
+  const markdownInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+
+  async function loadLibrary() {
+    if (!props.datasetId) {
+      setLibrary(null);
+      setDetailError("缺少有效的知识库 datasetId");
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setDetailError(null);
+    try {
+      const detail = await apiRequest<LibraryDetail>(`/api/libraries/${props.datasetId}`);
+      setLibrary(detail);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "加载知识库详情失败";
+      setDetailError(errorMessage);
+      message.error(errorMessage);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadLibrary();
+  }, [props.datasetId]);
+
+  const filteredDocuments = useMemo(() => {
+    if (!library) {
+      return [];
+    }
+    return library.documents.filter((item) =>
+      item.title.toLowerCase().includes(query.trim().toLowerCase())
+    );
+  }, [library, query]);
+
+  const pagedDocuments = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filteredDocuments.slice(start, start + PAGE_SIZE);
+  }, [filteredDocuments, page]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [query, props.datasetId]);
+
+  async function saveLibraryConfig(patch: Partial<CreateLibraryValues>) {
+    if (!library) {
+      return;
+    }
+    setSavingConfig(true);
+    try {
+      const updated = await apiRequest<LibrarySummary>(`/api/libraries/${library.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          name: patch.name ?? library.name,
+          description: patch.description ?? library.description,
+          index_model: patch.index_model ?? library.index_model,
+        }),
+      });
+      setLibrary((current) =>
+        current
+          ? {
+              ...current,
+              name: updated.name,
+              description: updated.description,
+              index_model: updated.index_model,
+            }
+          : current
+      );
+      message.success("知识库配置已更新");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "更新知识库配置失败");
+    } finally {
+      setSavingConfig(false);
+    }
+  }
+
+  async function handleToggleDocument(item: DocumentSummary, checked: boolean) {
+    try {
+      const updated = await apiRequest<DocumentSummary>(
+        `/api/libraries/${item.library_id}/documents/${item.id}/settings`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ is_enabled: checked }),
+        }
+      );
+      setLibrary((current) =>
+        current
+          ? {
+              ...current,
+              documents: current.documents.map((doc) => (doc.id === item.id ? updated : doc)),
+            }
+          : current
+      );
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "切换启用状态失败");
+    }
+  }
+
+  async function handleDeleteDocument(item: DocumentSummary) {
+    try {
+      await apiRequest<void>(`/api/libraries/${item.library_id}/documents/${item.id}`, {
+        method: "DELETE",
+      });
+      message.success("文件已删除");
+      await loadLibrary();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "删除文件失败");
+    }
+  }
+
+  async function handleCreateManualDocument(values: CreateDocumentValues) {
+    if (!library) {
+      return;
+    }
+    setDocumentSubmitting(true);
+    try {
+      await apiRequest(`/api/libraries/${library.id}/documents`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...values,
+          source_format: "manual",
+        }),
+      });
+      message.success("文件已创建");
+      setDocumentModalOpen(false);
+      documentForm.resetFields();
+      await loadLibrary();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "创建文件失败");
+    } finally {
+      setDocumentSubmitting(false);
+    }
+  }
+
+  async function handleMarkdownImport(file: File) {
+    if (!library) {
+      return;
+    }
+    try {
+      const content = await file.text();
+      await apiRequest(`/api/libraries/${library.id}/documents`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: stripMarkdownExtension(file.name),
+          content,
+          label: "source",
+          source_format: "markdown",
+        }),
+      });
+      message.success(`Markdown ${file.name} 已导入`);
+      await loadLibrary();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "Markdown 导入失败");
+    }
+  }
+
+  async function handlePdfImport(file: File) {
+    if (!library) {
+      return;
+    }
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("label", "source");
+      const response = await fetch(`${API_BASE_URL}/api/libraries/${library.id}/documents/import-pdf`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(payload?.detail ?? "PDF 导入失败");
+      }
+      message.success(`PDF ${file.name} 已导入`);
+      await loadLibrary();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "PDF 导入失败");
+    }
+  }
+
+  const importMenu = (
+    <Menu
+      items={[
+        {
+          key: "manual",
+          icon: <FileAddOutlined />,
+          label: "新建文本文件",
+          onClick: () => setDocumentModalOpen(true),
+        },
+        {
+          key: "markdown",
+          icon: <PlusOutlined />,
+          label: "导入 Markdown",
+          onClick: () => markdownInputRef.current?.click(),
+        },
+        {
+          key: "pdf",
+          icon: <FolderOpenOutlined />,
+          label: "导入 PDF",
+          onClick: () => pdfInputRef.current?.click(),
+        },
+      ]}
+    />
+  );
+
+  const columns = [
+    {
+      title: "名称",
+      dataIndex: "title",
+      key: "title",
+      render: (value: string) => <Text strong>{value}</Text>,
+    },
+    {
+      title: "数据量",
+      dataIndex: "chunk_count",
+      key: "chunk_count",
+      render: (value: number) => <Text>{value}</Text>,
+    },
+    {
+      title: "创建时间",
+      dataIndex: "created_at",
+      key: "created_at",
+      render: (value: string) => <Text>{formatDate(value)}</Text>,
+    },
+    {
+      title: "状态",
+      dataIndex: "processing_status",
+      key: "processing_status",
+      render: (_: DocumentStatus, item: DocumentSummary) => {
+        if (item.processing_status === "processing") {
+          return <Text className="status-text processing">处理中</Text>;
+        }
+        if (item.processing_status === "failed") {
+          return (
+            <Tooltip title={item.processing_error || "处理失败"}>
+              <Text className="status-text failed">处理异常</Text>
+            </Tooltip>
+          );
+        }
+        return <Text className="status-text completed">处理完成</Text>;
+      },
+    },
+    {
+      title: "启用",
+      dataIndex: "is_enabled",
+      key: "is_enabled",
+      render: (_: boolean, item: DocumentSummary) => (
+        <Switch checked={item.is_enabled} onChange={(checked) => void handleToggleDocument(item, checked)} />
+      ),
+    },
+    {
+      title: "",
+      key: "more",
+      render: (_: unknown, item: DocumentSummary) => (
+        <Dropdown
+          menu={{
+            items: [
+              {
+                key: "delete",
+                icon: <DeleteOutlined />,
+                danger: true,
+                label: "删除",
+                onClick: () => void handleDeleteDocument(item),
+              },
+            ],
+          }}
+          trigger={["click"]}
+        >
+          <Button type="text" className="more-button" icon={<MoreOutlined />} />
+        </Dropdown>
+      ),
+    },
+  ];
+
+  return (
+    <Layout className="workspace-shell">
+      <WorkspaceNav
+        activeNav="knowledge"
+        onChange={(key) => {
+          navigateTo(navKeyToRoute(key));
+        }}
+      />
+      <Layout className="workspace-main">
+        <Content className="workspace-content">
+          {loading || !library ? (
+            detailError ? (
+              <section className="workspace-panel detail-main-panel">
+                <Alert
+                  className="page-alert"
+                  type="error"
+                  showIcon
+                  message="知识库详情加载失败"
+                  description={detailError}
+                />
+              </section>
+            ) : (
+              <div className="detail-loading">
+                <Spin size="large" />
+              </div>
+            )
+          ) : (
+            <div className="detail-grid">
+              <section className="workspace-panel detail-main-panel">
+                <div className="detail-breadcrumb">
+                  <button
+                    type="button"
+                    className="breadcrumb-link"
+                    onClick={() => navigateTo("/list/knowlege")}
+                  >
+                    根目录
+                  </button>
+                  <span className="breadcrumb-separator">/</span>
+                  <span className="breadcrumb-current">{library.name}</span>
+                </div>
+
+                <div className="detail-divider" />
+
+                <div className="panel-header file-header">
+                  <Title level={4} className="file-title">
+                    文件({filteredDocuments.length})
+                  </Title>
+                  <Space>
+                    <Input
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      prefix={<SearchOutlined />}
+                      placeholder="搜索文件"
+                      className="search-input"
+                    />
+                    <Dropdown overlay={importMenu} trigger={["click"]}>
+                      <Button className="primary-cta list-create-button" type="primary">
+                        新建/导入
+                      </Button>
+                    </Dropdown>
+                  </Space>
+                </div>
+
+                <Table
+                  rowKey="id"
+                  columns={columns}
+                  dataSource={pagedDocuments}
+                  pagination={false}
+                  className="file-table"
+                />
+
+                {filteredDocuments.length > PAGE_SIZE ? (
+                  <div className="pagination-wrap">
+                    <Pagination
+                      current={page}
+                      pageSize={PAGE_SIZE}
+                      total={filteredDocuments.length}
+                      onChange={setPage}
+                    />
+                  </div>
+                ) : null}
+
+                <input
+                  ref={markdownInputRef}
+                  type="file"
+                  accept=".md,text/markdown"
+                  className="hidden-input"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) {
+                      void handleMarkdownImport(file);
+                    }
+                  }}
+                />
+                <input
+                  ref={pdfInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  className="hidden-input"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) {
+                      void handlePdfImport(file);
+                    }
+                  }}
+                />
+
+                <Modal
+                  open={documentModalOpen}
+                  onCancel={() => setDocumentModalOpen(false)}
+                  footer={null}
+                  centered
+                  destroyOnHidden
+                  className="create-library-modal"
+                >
+                  <div className="modal-header">
+                    <Title level={4} className="modal-title">
+                      新建文件
+                    </Title>
+                  </div>
+                  <Form
+                    form={documentForm}
+                    layout="vertical"
+                    initialValues={{ title: "", content: "", label: "source" }}
+                    onFinish={(values) => void handleCreateManualDocument(values)}
+                  >
+                    <Form.Item label="名称" name="title" rules={[{ required: true, message: "请输入名称" }]}>
+                      <Input size="large" />
+                    </Form.Item>
+                    <Form.Item label="标签" name="label">
+                      <Select
+                        size="large"
+                        options={[
+                          { value: "source", label: "Source 原文" },
+                          { value: "note", label: "Note 笔记" },
+                        ]}
+                      />
+                    </Form.Item>
+                    <Form.Item label="内容" name="content" rules={[{ required: true, message: "请输入内容" }]}>
+                      <TextArea rows={8} />
+                    </Form.Item>
+                    <div className="modal-actions">
+                      <Button size="large" onClick={() => setDocumentModalOpen(false)}>
+                        取消
+                      </Button>
+                      <Button className="primary-cta modal-confirm" type="primary" size="large" htmlType="submit" loading={documentSubmitting}>
+                        确认创建
+                      </Button>
+                    </div>
+                  </Form>
+                </Modal>
+              </section>
+
+              <aside className="workspace-panel detail-side-panel">
+                <div className="config-block">
+                  <div className="config-title-row">
+                    {editingName ? (
+                      <Input.Search
+                        enterButton="保存"
+                        defaultValue={library.name}
+                        loading={savingConfig}
+                        onSearch={(value) => {
+                          void saveLibraryConfig({ name: value });
+                          setEditingName(false);
+                        }}
+                      />
+                    ) : (
+                      <>
+                        <Title level={4} className="config-name-inline">
+                          {library.name}
+                        </Title>
+                        <Button
+                          type="text"
+                          icon={<EditOutlined />}
+                          onClick={() => setEditingName(true)}
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="config-block">
+                  <Text className="config-label">知识库介绍</Text>
+                  {editingDescription ? (
+                    <Input.TextArea
+                      autoFocus
+                      autoSize={{ minRows: 4, maxRows: 6 }}
+                      defaultValue={library.description || "这个知识库还没有介绍~"}
+                      onBlur={(event) => {
+                        void saveLibraryConfig({ description: event.target.value });
+                        setEditingDescription(false);
+                      }}
+                    />
+                  ) : (
+                    <Paragraph
+                      className="config-description editable-description"
+                      onClick={() => setEditingDescription(true)}
+                    >
+                      {library.description || "这个知识库还没有介绍~"}
+                    </Paragraph>
+                  )}
+                </div>
+
+                <div className="config-block">
+                  <Text className="config-label">索引模型</Text>
+                  <Select
+                    className="config-select"
+                    size="large"
+                    value={library.index_model}
+                    onChange={(value) => void saveLibraryConfig({ index_model: value })}
+                    options={[
+                      { value: "text-embedding-3-large", label: "text-embedding-3-large" },
+                      { value: "text-embedding-3-small", label: "text-embedding-3-small" },
+                      { value: "bge-m3", label: "bge-m3" },
+                    ]}
+                  />
+                </div>
+              </aside>
+            </div>
+          )}
+        </Content>
+      </Layout>
+    </Layout>
+  );
+}
+
+function AppContent() {
+  const [route, setRoute] = useState<RouteState>(getRoute());
+
+  useEffect(() => {
+    const handlePopState = () => setRoute(getRoute());
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  if (route.path === "/list/app") {
+    return <ListPage activeNav="apps" />;
+  }
+  if (route.path === "/list/knowlege") {
+    return <ListPage activeNav="knowledge" />;
+  }
+  if (route.path === "/detail/knowlege") {
+    return <DetailPage datasetId={route.datasetId} />;
+  }
+  return <LandingPage />;
 }
 
 export default function App() {

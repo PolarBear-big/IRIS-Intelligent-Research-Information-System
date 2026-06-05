@@ -28,6 +28,7 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
                 description TEXT NOT NULL DEFAULT '',
+                index_model TEXT NOT NULL DEFAULT 'text-embedding-3-large',
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
 
@@ -37,6 +38,9 @@ def init_db() -> None:
                 title TEXT NOT NULL,
                 source_type TEXT NOT NULL,
                 source_format TEXT NOT NULL DEFAULT 'manual',
+                processing_status TEXT NOT NULL DEFAULT 'completed',
+                processing_error TEXT,
+                is_enabled INTEGER NOT NULL DEFAULT 1,
                 content TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE
@@ -47,6 +51,7 @@ def init_db() -> None:
                 document_id INTEGER NOT NULL,
                 chunk_index INTEGER NOT NULL,
                 label TEXT NOT NULL,
+                page_number INTEGER,
                 content TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
@@ -61,3 +66,27 @@ def init_db() -> None:
             connection.execute(
                 "ALTER TABLE documents ADD COLUMN source_format TEXT NOT NULL DEFAULT 'manual'"
             )
+        if "processing_status" not in columns:
+            connection.execute(
+                "ALTER TABLE documents ADD COLUMN processing_status TEXT NOT NULL DEFAULT 'completed'"
+            )
+        if "processing_error" not in columns:
+            connection.execute("ALTER TABLE documents ADD COLUMN processing_error TEXT")
+        if "is_enabled" not in columns:
+            connection.execute(
+                "ALTER TABLE documents ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1"
+            )
+        library_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(libraries)").fetchall()
+        }
+        if "index_model" not in library_columns:
+            connection.execute(
+                "ALTER TABLE libraries ADD COLUMN index_model TEXT NOT NULL DEFAULT 'text-embedding-3-large'"
+            )
+        chunk_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(chunks)").fetchall()
+        }
+        if "page_number" not in chunk_columns:
+            connection.execute("ALTER TABLE chunks ADD COLUMN page_number INTEGER")

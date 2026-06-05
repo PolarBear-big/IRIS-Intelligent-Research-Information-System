@@ -10,6 +10,8 @@ from app.domain.knowledge_base import (
     ChunkLabel,
     DocumentCreate,
     DocumentDetail,
+    DocumentSettingsUpdate,
+    DocumentStatus,
     DocumentSummary,
     DocumentUpdate,
     LibraryCreate,
@@ -18,6 +20,7 @@ from app.domain.knowledge_base import (
     LibraryUpdate,
     SourceFormat,
 )
+from app.services.document_ingest import ParsedChunk, ParsedDocument
 
 
 def _split_into_chunks(content: str) -> list[str]:
@@ -27,12 +30,33 @@ def _split_into_chunks(content: str) -> list[str]:
     return [content.strip()]
 
 
+def _build_chunk_records(
+    connection: sqlite3.Connection,
+    document_id: int,
+    label: ChunkLabel,
+    chunks: list[ParsedChunk],
+) -> list[ChunkRecord]:
+    chunk_records: list[ChunkRecord] = []
+    for index, chunk in enumerate(chunks):
+        chunk_row = connection.execute(
+            """
+            INSERT INTO chunks (document_id, chunk_index, label, page_number, content)
+            VALUES (?, ?, ?, ?, ?)
+            RETURNING id, chunk_index, label, page_number, content, created_at
+            """,
+            (document_id, index, label.value, chunk.page_number, chunk.content),
+        ).fetchone()
+        chunk_records.append(ChunkRecord(**dict(chunk_row)))
+    return chunk_records
+
+
 def list_libraries() -> list[LibrarySummary]:
     query = """
         SELECT
             l.id,
             l.name,
             l.description,
+            l.index_model,
             l.created_at,
             COUNT(DISTINCT d.id) AS document_count,
             COUNT(c.id) AS chunk_count
@@ -50,15 +74,18 @@ def list_libraries() -> list[LibrarySummary]:
 def create_library(payload: LibraryCreate) -> LibrarySummary:
     try:
         with get_connection() as connection:
-            cursor = connection.execute(
+            row = connection.execute(
                 """
-                INSERT INTO libraries (name, description)
-                VALUES (?, ?)
-                RETURNING id, name, description, created_at
+                INSERT INTO libraries (name, description, index_model)
+                VALUES (?, ?, ?)
+                RETURNING id, name, description, index_model, created_at
                 """,
-                (payload.name.strip(), payload.description.strip()),
-            )
-            row = cursor.fetchone()
+                (
+                    payload.name.strip(),
+                    payload.description.strip(),
+                    payload.index_model.strip(),
+                ),
+            ).fetchone()
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -76,6 +103,7 @@ def get_library(library_id: int) -> LibraryDetail:
                 l.id,
                 l.name,
                 l.description,
+                l.index_model,
                 l.created_at,
                 COUNT(DISTINCT d.id) AS document_count,
                 COUNT(c.id) AS chunk_count
@@ -98,6 +126,9 @@ def get_library(library_id: int) -> LibraryDetail:
                 d.title,
                 d.source_type,
                 d.source_format,
+                d.processing_status,
+                d.processing_error,
+                d.is_enabled,
                 d.created_at,
                 COUNT(c.id) AS chunk_count
             FROM documents d
@@ -119,11 +150,16 @@ def update_library(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
             row = connection.execute(
                 """
                 UPDATE libraries
-                SET name = ?, description = ?
+                SET name = ?, description = ?, index_model = ?
                 WHERE id = ?
-                RETURNING id, name, description, created_at
+                RETURNING id, name, description, index_model, created_at
                 """,
-                (payload.name.strip(), payload.description.strip(), library_id),
+                (
+                    payload.name.strip(),
+                    payload.description.strip(),
+                    payload.index_model.strip(),
+                    library_id,
+                ),
             ).fetchone()
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
@@ -139,6 +175,7 @@ def update_library(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
         id=row["id"],
         name=row["name"],
         description=row["description"],
+        index_model=row["index_model"],
         created_at=row["created_at"],
         document_count=detail.document_count,
         chunk_count=detail.chunk_count,
@@ -156,7 +193,10 @@ def delete_library(library_id: int) -> None:
 
 
 def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
-    chunks = _split_into_chunks(payload.content)
+    parsed_chunks = [
+        ParsedChunk(content=chunk, page_number=None)
+        for chunk in _split_into_chunks(payload.content)
+    ]
 
     with get_connection() as connection:
         library_exists = connection.execute(
@@ -168,30 +208,32 @@ def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
 
         document_row = connection.execute(
             """
-            INSERT INTO documents (library_id, title, source_type, source_format, content)
-            VALUES (?, ?, ?, ?, ?)
-            RETURNING id, library_id, title, source_type, source_format, content, created_at
+            INSERT INTO documents (
+                library_id, title, source_type, source_format, processing_status,
+                processing_error, is_enabled, content
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id, library_id, title, source_type, source_format, processing_status,
+                processing_error, is_enabled, content, created_at
             """,
             (
                 library_id,
                 payload.title.strip(),
                 payload.label.value,
                 payload.source_format.value,
+                DocumentStatus.completed.value,
+                None,
+                1,
                 payload.content.strip(),
             ),
         ).fetchone()
 
-        chunk_records: list[ChunkRecord] = []
-        for index, chunk_content in enumerate(chunks):
-            chunk_row = connection.execute(
-                """
-                INSERT INTO chunks (document_id, chunk_index, label, content)
-                VALUES (?, ?, ?, ?)
-                RETURNING id, chunk_index, label, content, created_at
-                """,
-                (document_row["id"], index, payload.label.value, chunk_content),
-            ).fetchone()
-            chunk_records.append(ChunkRecord(**dict(chunk_row)))
+        chunk_records = _build_chunk_records(
+            connection,
+            document_row["id"],
+            payload.label,
+            parsed_chunks,
+        )
 
     return DocumentDetail(
         id=document_row["id"],
@@ -199,6 +241,9 @@ def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
         title=document_row["title"],
         source_type=ChunkLabel(document_row["source_type"]),
         source_format=SourceFormat(document_row["source_format"]),
+        processing_status=DocumentStatus(document_row["processing_status"]),
+        processing_error=document_row["processing_error"],
+        is_enabled=bool(document_row["is_enabled"]),
         content=document_row["content"],
         created_at=document_row["created_at"],
         chunk_count=len(chunk_records),
@@ -207,7 +252,10 @@ def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
 
 
 def update_document(library_id: int, document_id: int, payload: DocumentUpdate) -> DocumentDetail:
-    chunks = _split_into_chunks(payload.content)
+    parsed_chunks = [
+        ParsedChunk(content=chunk, page_number=None)
+        for chunk in _split_into_chunks(payload.content)
+    ]
 
     with get_connection() as connection:
         document_row = connection.execute(
@@ -215,7 +263,8 @@ def update_document(library_id: int, document_id: int, payload: DocumentUpdate) 
             UPDATE documents
             SET title = ?, source_type = ?, source_format = ?, content = ?
             WHERE id = ? AND library_id = ?
-            RETURNING id, library_id, title, source_type, source_format, content, created_at
+            RETURNING id, library_id, title, source_type, source_format, processing_status,
+                processing_error, is_enabled, content, created_at
             """,
             (
                 payload.title.strip(),
@@ -231,17 +280,12 @@ def update_document(library_id: int, document_id: int, payload: DocumentUpdate) 
 
         connection.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
 
-        chunk_records: list[ChunkRecord] = []
-        for index, chunk_content in enumerate(chunks):
-            chunk_row = connection.execute(
-                """
-                INSERT INTO chunks (document_id, chunk_index, label, content)
-                VALUES (?, ?, ?, ?)
-                RETURNING id, chunk_index, label, content, created_at
-                """,
-                (document_id, index, payload.label.value, chunk_content),
-            ).fetchone()
-            chunk_records.append(ChunkRecord(**dict(chunk_row)))
+        chunk_records = _build_chunk_records(
+            connection,
+            document_id,
+            payload.label,
+            parsed_chunks,
+        )
 
     return DocumentDetail(
         id=document_row["id"],
@@ -249,6 +293,9 @@ def update_document(library_id: int, document_id: int, payload: DocumentUpdate) 
         title=document_row["title"],
         source_type=ChunkLabel(document_row["source_type"]),
         source_format=SourceFormat(document_row["source_format"]),
+        processing_status=DocumentStatus(document_row["processing_status"]),
+        processing_error=document_row["processing_error"],
+        is_enabled=bool(document_row["is_enabled"]),
         content=document_row["content"],
         created_at=document_row["created_at"],
         chunk_count=len(chunk_records),
@@ -266,6 +313,9 @@ def get_document(library_id: int, document_id: int) -> DocumentDetail:
                 title,
                 source_type,
                 source_format,
+                processing_status,
+                processing_error,
+                is_enabled,
                 content,
                 created_at
             FROM documents
@@ -282,6 +332,7 @@ def get_document(library_id: int, document_id: int) -> DocumentDetail:
                 id,
                 chunk_index,
                 label,
+                page_number,
                 content,
                 created_at
             FROM chunks
@@ -298,6 +349,9 @@ def get_document(library_id: int, document_id: int) -> DocumentDetail:
         title=document_row["title"],
         source_type=ChunkLabel(document_row["source_type"]),
         source_format=SourceFormat(document_row["source_format"]),
+        processing_status=DocumentStatus(document_row["processing_status"]),
+        processing_error=document_row["processing_error"],
+        is_enabled=bool(document_row["is_enabled"]),
         content=document_row["content"],
         created_at=document_row["created_at"],
         chunk_count=len(chunks),
@@ -317,3 +371,89 @@ def delete_document(library_id: int, document_id: int) -> None:
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+
+def create_parsed_document(
+    library_id: int,
+    label: ChunkLabel,
+    source_format: SourceFormat,
+    parsed_document: ParsedDocument,
+) -> DocumentDetail:
+    with get_connection() as connection:
+        library_exists = connection.execute(
+            "SELECT 1 FROM libraries WHERE id = ?",
+            (library_id,),
+        ).fetchone()
+        if library_exists is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+
+        document_row = connection.execute(
+            """
+            INSERT INTO documents (
+                library_id, title, source_type, source_format, processing_status,
+                processing_error, is_enabled, content
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id, library_id, title, source_type, source_format, processing_status,
+                processing_error, is_enabled, content, created_at
+            """,
+            (
+                library_id,
+                parsed_document.title.strip(),
+                label.value,
+                source_format.value,
+                DocumentStatus.completed.value,
+                None,
+                1,
+                parsed_document.content.strip(),
+            ),
+        ).fetchone()
+
+        chunk_records = _build_chunk_records(
+            connection,
+            document_row["id"],
+            label,
+            parsed_document.chunks,
+        )
+
+    return DocumentDetail(
+        id=document_row["id"],
+        library_id=document_row["library_id"],
+        title=document_row["title"],
+        source_type=ChunkLabel(document_row["source_type"]),
+        source_format=SourceFormat(document_row["source_format"]),
+        processing_status=DocumentStatus(document_row["processing_status"]),
+        processing_error=document_row["processing_error"],
+        is_enabled=bool(document_row["is_enabled"]),
+        content=document_row["content"],
+        created_at=document_row["created_at"],
+        chunk_count=len(chunk_records),
+        chunks=chunk_records,
+    )
+
+
+def update_document_settings(
+    library_id: int,
+    document_id: int,
+    payload: DocumentSettingsUpdate,
+) -> DocumentSummary:
+    with get_connection() as connection:
+        row = connection.execute(
+            """
+            UPDATE documents
+            SET is_enabled = ?
+            WHERE id = ? AND library_id = ?
+            RETURNING id, library_id, title, source_type, source_format, processing_status,
+                processing_error, is_enabled, created_at
+            """,
+            (1 if payload.is_enabled else 0, document_id, library_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+
+        chunk_count_row = connection.execute(
+            "SELECT COUNT(*) AS chunk_count FROM chunks WHERE document_id = ?",
+            (document_id,),
+        ).fetchone()
+
+    return DocumentSummary(**dict(row), chunk_count=chunk_count_row["chunk_count"])

@@ -1,22 +1,29 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, File, Form, UploadFile, status
 
 from app.domain.knowledge_base import (
+    ChunkLabel,
     DocumentCreate,
     DocumentDetail,
+    DocumentSettingsUpdate,
+    DocumentSummary,
     DocumentUpdate,
     LibraryCreate,
     LibraryDetail,
     LibrarySummary,
     LibraryUpdate,
+    SourceFormat,
 )
+from app.services.document_ingest import parse_pdf_upload
 from app.services.knowledge_base import (
     create_document,
     create_library,
+    create_parsed_document,
     delete_document,
     delete_library,
     get_document,
     get_library,
     list_libraries,
+    update_document_settings,
     update_document,
     update_library,
 )
@@ -58,6 +65,20 @@ def create_document_item(library_id: int, payload: DocumentCreate) -> DocumentDe
     return create_document(library_id, payload)
 
 
+@router.post(
+    "/{library_id}/documents/import-pdf",
+    response_model=DocumentDetail,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_pdf_document_item(
+    library_id: int,
+    file: UploadFile = File(...),
+    label: ChunkLabel = Form(default=ChunkLabel.source),
+) -> DocumentDetail:
+    parsed_document = await parse_pdf_upload(file)
+    return create_parsed_document(library_id, label, SourceFormat.pdf, parsed_document)
+
+
 @router.get("/{library_id}/documents/{document_id}", response_model=DocumentDetail)
 def get_document_item(library_id: int, document_id: int) -> DocumentDetail:
     return get_document(library_id, document_id)
@@ -70,6 +91,18 @@ def update_document_item(
     payload: DocumentUpdate,
 ) -> DocumentDetail:
     return update_document(library_id, document_id, payload)
+
+
+@router.patch(
+    "/{library_id}/documents/{document_id}/settings",
+    response_model=DocumentSummary,
+)
+def update_document_settings_item(
+    library_id: int,
+    document_id: int,
+    payload: DocumentSettingsUpdate,
+) -> DocumentSummary:
+    return update_document_settings(library_id, document_id, payload)
 
 
 @router.delete(
