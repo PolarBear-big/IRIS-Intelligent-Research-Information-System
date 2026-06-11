@@ -8,6 +8,7 @@ from app.core.database import get_connection
 from app.domain.knowledge_base import (
     ChunkRecord,
     ChunkLabel,
+    ChunkingOptions,
     DocumentCreate,
     DocumentDetail,
     DocumentSettingsUpdate,
@@ -20,14 +21,14 @@ from app.domain.knowledge_base import (
     LibraryUpdate,
     SourceFormat,
 )
+from app.services.chunking import chunk_parsed_chunks, chunk_text
 from app.services.document_ingest import ParsedChunk, ParsedDocument
-
-
-def _split_into_chunks(content: str) -> list[str]:
-    blocks = [block.strip() for block in content.split("\n\n") if block.strip()]
-    if blocks:
-        return blocks
-    return [content.strip()]
+from app.services.embedding import embed_texts
+from app.services.vector_store import (
+    delete_document_vectors,
+    delete_library_vector_index,
+    upsert_chunk_vectors,
+)
 
 
 def _build_chunk_records(
@@ -48,6 +49,33 @@ def _build_chunk_records(
         ).fetchone()
         chunk_records.append(ChunkRecord(**dict(chunk_row)))
     return chunk_records
+
+
+def _index_chunk_records(
+    connection: sqlite3.Connection,
+    library_id: int,
+    document_id: int,
+    model_name: str,
+    chunk_records: list[ChunkRecord],
+) -> None:
+    if not chunk_records:
+        return
+
+    try:
+        vectors = embed_texts(model_name, [chunk.content for chunk in chunk_records])
+        upsert_chunk_vectors(
+            connection=connection,
+            library_id=library_id,
+            document_id=document_id,
+            chunk_ids=[chunk.id for chunk in chunk_records],
+            model_name=model_name,
+            vectors=vectors,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Chunk embedding/indexing failed: {exc}",
+        ) from exc
 
 
 def list_libraries() -> list[LibrarySummary]:
@@ -145,6 +173,13 @@ def get_library(library_id: int) -> LibraryDetail:
 
 
 def update_library(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
+    current_detail = get_library(library_id)
+    if current_detail.index_model != payload.index_model.strip() and current_detail.document_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This library already contains documents. Changing index_model requires a future re-index flow.",
+        )
+
     try:
         with get_connection() as connection:
             row = connection.execute(
@@ -170,15 +205,14 @@ def update_library(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
 
-    detail = get_library(library_id)
     return LibrarySummary(
         id=row["id"],
         name=row["name"],
         description=row["description"],
         index_model=row["index_model"],
         created_at=row["created_at"],
-        document_count=detail.document_count,
-        chunk_count=detail.chunk_count,
+        document_count=current_detail.document_count,
+        chunk_count=current_detail.chunk_count,
     )
 
 
@@ -190,20 +224,18 @@ def delete_library(library_id: int) -> None:
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+    delete_library_vector_index(library_id)
 
 
 def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
-    parsed_chunks = [
-        ParsedChunk(content=chunk, page_number=None)
-        for chunk in _split_into_chunks(payload.content)
-    ]
+    parsed_chunks = chunk_text(payload.content, payload.chunking_options)
 
     with get_connection() as connection:
-        library_exists = connection.execute(
-            "SELECT 1 FROM libraries WHERE id = ?",
+        library_row = connection.execute(
+            "SELECT id, index_model FROM libraries WHERE id = ?",
             (library_id,),
         ).fetchone()
-        if library_exists is None:
+        if library_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
 
         document_row = connection.execute(
@@ -234,6 +266,13 @@ def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
             payload.label,
             parsed_chunks,
         )
+        _index_chunk_records(
+            connection,
+            library_id=document_row["library_id"],
+            document_id=document_row["id"],
+            model_name=library_row["index_model"],
+            chunk_records=chunk_records,
+        )
 
     return DocumentDetail(
         id=document_row["id"],
@@ -252,10 +291,7 @@ def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
 
 
 def update_document(library_id: int, document_id: int, payload: DocumentUpdate) -> DocumentDetail:
-    parsed_chunks = [
-        ParsedChunk(content=chunk, page_number=None)
-        for chunk in _split_into_chunks(payload.content)
-    ]
+    parsed_chunks = chunk_text(payload.content, payload.chunking_options)
 
     with get_connection() as connection:
         document_row = connection.execute(
@@ -278,6 +314,14 @@ def update_document(library_id: int, document_id: int, payload: DocumentUpdate) 
         if document_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
+        library_row = connection.execute(
+            "SELECT id, index_model FROM libraries WHERE id = ?",
+            (library_id,),
+        ).fetchone()
+        if library_row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+
+        delete_document_vectors(connection, library_id, document_id)
         connection.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
 
         chunk_records = _build_chunk_records(
@@ -285,6 +329,13 @@ def update_document(library_id: int, document_id: int, payload: DocumentUpdate) 
             document_id,
             payload.label,
             parsed_chunks,
+        )
+        _index_chunk_records(
+            connection,
+            library_id=library_id,
+            document_id=document_id,
+            model_name=library_row["index_model"],
+            chunk_records=chunk_records,
         )
 
     return DocumentDetail(
@@ -361,6 +412,7 @@ def get_document(library_id: int, document_id: int) -> DocumentDetail:
 
 def delete_document(library_id: int, document_id: int) -> None:
     with get_connection() as connection:
+        delete_document_vectors(connection, library_id, document_id)
         row = connection.execute(
             """
             DELETE FROM documents
@@ -378,13 +430,17 @@ def create_parsed_document(
     label: ChunkLabel,
     source_format: SourceFormat,
     parsed_document: ParsedDocument,
+    chunking_options: ChunkingOptions | None = None,
 ) -> DocumentDetail:
+    parsed_chunks = chunk_parsed_chunks(parsed_document.chunks, chunking_options)
+    document_content = "\n\n".join(chunk.content for chunk in parsed_chunks) or parsed_document.content
+
     with get_connection() as connection:
-        library_exists = connection.execute(
-            "SELECT 1 FROM libraries WHERE id = ?",
+        library_row = connection.execute(
+            "SELECT id, index_model FROM libraries WHERE id = ?",
             (library_id,),
         ).fetchone()
-        if library_exists is None:
+        if library_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
 
         document_row = connection.execute(
@@ -405,7 +461,7 @@ def create_parsed_document(
                 DocumentStatus.completed.value,
                 None,
                 1,
-                parsed_document.content.strip(),
+                document_content.strip(),
             ),
         ).fetchone()
 
@@ -413,7 +469,14 @@ def create_parsed_document(
             connection,
             document_row["id"],
             label,
-            parsed_document.chunks,
+            parsed_chunks,
+        )
+        _index_chunk_records(
+            connection,
+            library_id=document_row["library_id"],
+            document_id=document_row["id"],
+            model_name=library_row["index_model"],
+            chunk_records=chunk_records,
         )
 
     return DocumentDetail(

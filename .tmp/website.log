@@ -3,37 +3,8 @@
 > vite --host 0.0.0.0
 
 
-  VITE v7.3.5  ready in 184 ms
+  VITE v7.3.5  ready in 180 ms
 
   ➜  Local:   http://localhost:5173/
   ➜  Network: http://10.123.30.64:5173/
-09:27:22 [vite] (client) hmr update /src/App.tsx
-09:27:22 [vite] (client) hmr update /src/App.tsx
-09:27:23 [vite] (client) hmr update /src/styles.css
-09:27:23 [vite] (client) hmr update /src/styles.css
-09:28:11 [vite] (client) hmr update /src/App.tsx
-09:53:34 [vite] (client) hmr update /src/App.tsx
-09:53:34 [vite] (client) hmr update /src/App.tsx
-09:53:35 [vite] (client) hmr update /src/styles.css
-09:53:35 [vite] (client) hmr update /src/styles.css
-11:06:40 [vite] (client) hmr update /src/App.tsx
-11:06:41 [vite] (client) hmr update /src/App.tsx
-11:07:41 [vite] (client) hmr update /src/styles.css
-11:07:41 [vite] (client) hmr update /src/styles.css
-11:07:55 [vite] (client) hmr update /src/App.tsx
-11:17:43 [vite] (client) hmr update /src/App.tsx
-11:17:56 [vite] (client) hmr update /src/App.tsx
-11:18:12 [vite] (client) hmr update /src/App.tsx
-11:18:25 [vite] (client) hmr update /src/App.tsx
-11:35:17 [vite] (client) hmr update /src/App.tsx
-11:38:28 [vite] (client) hmr update /src/App.tsx
-16:48:37 [vite] (client) hmr update /src/App.tsx
-16:49:59 [vite] (client) hmr update /src/App.tsx
-16:55:11 [vite] vite.config.ts changed, restarting server...
-16:55:11 [vite] server restarted.
-16:56:29 [vite] (client) hmr update /src/App.tsx
-16:56:42 [vite] (client) hmr update /src/App.tsx
-17:06:00 [vite] (client) hmr update /src/App.tsx
-17:06:28 [vite] (client) hmr update /src/styles.css
-17:17:32 [vite] (client) hmr update /src/App.tsx
-17:17:57 [vite] (client) hmr update /src/styles.css
+Killed

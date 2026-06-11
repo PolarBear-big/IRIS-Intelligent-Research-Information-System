@@ -1,3 +1,0 @@
-/tmp/tmp00qebjdt: 行 3: uvicorn：未找到命令
-
-ERROR conda.cli.main_run:execute(125): `conda run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000` failed. (See above for error)

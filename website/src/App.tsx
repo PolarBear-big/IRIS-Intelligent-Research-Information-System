@@ -1,10 +1,13 @@
 import {
   AppstoreOutlined,
+  ArrowLeftOutlined,
   BookOutlined,
+  CloudUploadOutlined,
   DeleteOutlined,
   EditOutlined,
-  FileAddOutlined,
-  FolderOpenOutlined,
+  FilePdfOutlined,
+  FileTextOutlined,
+  FileWordOutlined,
   MessageOutlined,
   MoreOutlined,
   PlusOutlined,
@@ -20,9 +23,9 @@ import {
   Empty,
   Form,
   Input,
+  InputNumber,
   Layout,
   List,
-  Menu,
   Modal,
   Pagination,
   Select,
@@ -32,6 +35,7 @@ import {
   Table,
   Tooltip,
   Typography,
+  Progress,
 } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -45,13 +49,14 @@ type NavKey = "chat" | "apps" | "knowledge";
 type SourceFormat = "manual" | "markdown" | "pdf";
 type ChunkLabel = "source" | "note";
 type DocumentStatus = "processing" | "completed" | "failed";
+type ChunkingStrategy = "fixed_size" | "recursive" | "semantic";
 
 type RouteState =
   | { path: "/" }
   | { path: "/index" }
   | { path: "/list/app" }
   | { path: "/list/knowlege" }
-  | { path: "/detail/knowlege"; datasetId: number | null };
+  | { path: "/detail/knowlege"; datasetId: number | null; label: string | null };
 
 type LibrarySummary = {
   id: number;
@@ -92,8 +97,57 @@ type CreateDocumentValues = {
   label: ChunkLabel;
 };
 
+type ImportSource = "local" | "custom";
+type UploadFlowStep = 0 | 1 | 2;
+type UploadFlowFile = {
+  id: string;
+  name: string;
+  size: number;
+  progress: number;
+  file: File;
+};
+
+type ChunkingFieldDescriptor = {
+  key: string;
+  label: string;
+  input_type: string;
+  help_text: string;
+  min_value?: number | null;
+  max_value?: number | null;
+  step?: number | null;
+  placeholder?: string | null;
+  default_value?: number | string | null;
+};
+
+type ChunkingStrategyDescriptor = {
+  key: ChunkingStrategy;
+  label: string;
+  description: string;
+  recommended_for: string[];
+  parameter_hints: string[];
+  fields: ChunkingFieldDescriptor[];
+};
+
+type ChunkingOptions = {
+  strategy: ChunkingStrategy;
+  max_chunk_size: number;
+  chunk_overlap: number;
+  min_chunk_length: number;
+  separators: string[];
+  sentence_window_size: number;
+};
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 const PAGE_SIZE = 8;
+const EMBEDDING_MODEL_OPTIONS = [{ value: "bge-m3", label: "bge-m3" }];
+const DEFAULT_CHUNKING_OPTIONS: ChunkingOptions = {
+  strategy: "recursive",
+  max_chunk_size: 1200,
+  chunk_overlap: 120,
+  min_chunk_length: 200,
+  separators: ["\n\n", "\n", "。", "！", "？", ". ", " "],
+  sentence_window_size: 6,
+};
 
 const navItems: Array<{ key: NavKey; label: string; icon: ReactNode }> = [
   { key: "chat", label: "聊天", icon: <MessageOutlined /> },
@@ -126,9 +180,11 @@ function getRoute(): RouteState {
   const url = new URL(window.location.href);
   if (url.pathname === "/detail/knowlege") {
     const datasetId = Number(url.searchParams.get("datasetId"));
+    const label = url.searchParams.get("label");
     return {
       path: "/detail/knowlege",
       datasetId: Number.isFinite(datasetId) ? datasetId : null,
+      label,
     };
   }
   if (url.pathname === "/list/app") {
@@ -143,10 +199,10 @@ function getRoute(): RouteState {
   return { path: "/" };
 }
 
-function navigateTo(path: PagePath, datasetId?: number) {
+function navigateTo(path: PagePath, datasetId?: number, label?: string | null) {
   const url =
     path === "/detail/knowlege" && datasetId
-      ? `/detail/knowlege?datasetId=${datasetId}`
+      ? `/detail/knowlege?datasetId=${datasetId}${label ? `&label=${label}` : ""}`
       : path;
   window.history.pushState({}, "", url);
   window.dispatchEvent(new PopStateEvent("popstate"));
@@ -169,6 +225,61 @@ function formatDate(value: string): string {
 
 function stripMarkdownExtension(filename: string): string {
   return filename.replace(/\.md$/i, "");
+}
+
+function formatFileSize(size: number): string {
+  const mb = size / (1024 * 1024);
+  if (mb >= 1) {
+    return `${mb.toFixed(2)}MB`;
+  }
+  return `${Math.max(1, Math.round(size / 1024))}KB`;
+}
+
+function chunkingOptionsToTextarea(separators: string[]): string {
+  return separators
+    .map((item) => {
+      if (item === "\n\n") {
+        return "\\n\\n";
+      }
+      if (item === "\n") {
+        return "\\n";
+      }
+      if (item === " ") {
+        return "空格";
+      }
+      return item;
+    })
+    .join("\n");
+}
+
+function textareaToSeparators(value: string): string[] {
+  return value
+    .split("\n")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => {
+      if (item === "\\n\\n") {
+        return "\n\n";
+      }
+      if (item === "\\n") {
+        return "\n";
+      }
+      if (item === "空格") {
+        return " ";
+      }
+      return item;
+    });
+}
+
+function getFileTypeIcon(filename: string) {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".pdf")) {
+    return <FilePdfOutlined className="file-type-icon pdf" />;
+  }
+  if (lower.endsWith(".docx")) {
+    return <FileWordOutlined className="file-type-icon docx" />;
+  }
+  return <FileTextOutlined className="file-type-icon text" />;
 }
 
 function LandingPage() {
@@ -244,7 +355,7 @@ function LibraryCreateModal(props: {
       form.setFieldsValue(
         props.initialValues ?? {
           name: "",
-          index_model: "text-embedding-3-large",
+          index_model: "bge-m3",
           description: "",
         }
       );
@@ -271,14 +382,7 @@ function LibraryCreateModal(props: {
           <Input placeholder="例如：机器学习文献库" size="large" />
         </Form.Item>
         <Form.Item label="索引模型" name="index_model" rules={[{ required: true, message: "请选择索引模型" }]}>
-          <Select
-            size="large"
-            options={[
-              { value: "text-embedding-3-large", label: "text-embedding-3-large" },
-              { value: "text-embedding-3-small", label: "text-embedding-3-small" },
-              { value: "bge-m3", label: "bge-m3" },
-            ]}
-          />
+          <Select size="large" options={EMBEDDING_MODEL_OPTIONS} />
         </Form.Item>
         <Form.Item label="知识库介绍" name="description">
           <TextArea rows={4} placeholder="这个知识库还没有介绍~" />
@@ -534,7 +638,7 @@ function ListPage(props: { activeNav: NavKey }) {
   );
 }
 
-function DetailPage(props: { datasetId: number | null }) {
+function DetailPage(props: { datasetId: number | null; label: string | null }) {
   const { message } = AntdApp.useApp();
   const [library, setLibrary] = useState<LibraryDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -546,9 +650,21 @@ function DetailPage(props: { datasetId: number | null }) {
   const [savingConfig, setSavingConfig] = useState(false);
   const [documentModalOpen, setDocumentModalOpen] = useState(false);
   const [documentSubmitting, setDocumentSubmitting] = useState(false);
+  const [sourceModalOpen, setSourceModalOpen] = useState(false);
+  const [selectedImportSource, setSelectedImportSource] = useState<ImportSource>("local");
+  const [sourceFlowStep, setSourceFlowStep] = useState<UploadFlowStep>(0);
+  const [sourceFiles, setSourceFiles] = useState<UploadFlowFile[]>([]);
+  const [isDragActive, setIsDragActive] = useState(false);
+  const [chunkingStrategies, setChunkingStrategies] = useState<ChunkingStrategyDescriptor[]>([]);
+  const [chunkingLoading, setChunkingLoading] = useState(false);
+  const [chunkingError, setChunkingError] = useState<string | null>(null);
+  const [chunkingOptions, setChunkingOptions] = useState<ChunkingOptions>(DEFAULT_CHUNKING_OPTIONS);
+  const [sourceImportSubmitting, setSourceImportSubmitting] = useState(false);
   const [documentForm] = Form.useForm<CreateDocumentValues>();
   const markdownInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const localFileInputRef = useRef<HTMLInputElement>(null);
+  const sourceFlowInputRef = useRef<HTMLInputElement>(null);
 
   async function loadLibrary() {
     if (!props.datasetId) {
@@ -575,6 +691,32 @@ function DetailPage(props: { datasetId: number | null }) {
     void loadLibrary();
   }, [props.datasetId]);
 
+  useEffect(() => {
+    if (props.label !== "source") {
+      setSourceFlowStep(0);
+      setSourceFiles([]);
+      setChunkingError(null);
+      setChunkingOptions(DEFAULT_CHUNKING_OPTIONS);
+      return;
+    }
+
+    async function loadChunkingStrategies() {
+      setChunkingLoading(true);
+      setChunkingError(null);
+      try {
+        const items = await apiRequest<ChunkingStrategyDescriptor[]>("/api/libraries/chunking/options");
+        setChunkingStrategies(items);
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : "加载分块参数失败";
+        setChunkingError(errorMessage);
+      } finally {
+        setChunkingLoading(false);
+      }
+    }
+
+    void loadChunkingStrategies();
+  }, [props.label]);
+
   const filteredDocuments = useMemo(() => {
     if (!library) {
       return [];
@@ -592,6 +734,30 @@ function DetailPage(props: { datasetId: number | null }) {
   useEffect(() => {
     setPage(1);
   }, [query, props.datasetId]);
+
+  useEffect(() => {
+    const pendingFiles = sourceFiles.filter((item) => item.progress < 100);
+    if (pendingFiles.length === 0) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setSourceFiles((current) =>
+        current.map((item) =>
+          item.progress >= 100
+            ? item
+            : { ...item, progress: Math.min(item.progress + 10, 100) }
+        )
+      );
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [sourceFiles]);
+
+  const activeChunkingStrategy = useMemo(
+    () => chunkingStrategies.find((item) => item.key === chunkingOptions.strategy) ?? null,
+    [chunkingOptions.strategy, chunkingStrategies]
+  );
 
   async function saveLibraryConfig(patch: Partial<CreateLibraryValues>) {
     if (!library) {
@@ -705,6 +871,28 @@ function DetailPage(props: { datasetId: number | null }) {
     }
   }
 
+  async function handleTextImport(file: File) {
+    if (!library) {
+      return;
+    }
+    try {
+      const content = await file.text();
+      await apiRequest(`/api/libraries/${library.id}/documents`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: file.name.replace(/\.[^.]+$/, ""),
+          content,
+          label: "source",
+          source_format: "manual",
+        }),
+      });
+      message.success(`TXT ${file.name} 已导入`);
+      await loadLibrary();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "TXT 导入失败");
+    }
+  }
+
   async function handlePdfImport(file: File) {
     if (!library) {
       return;
@@ -728,30 +916,409 @@ function DetailPage(props: { datasetId: number | null }) {
     }
   }
 
-  const importMenu = (
-    <Menu
-      items={[
-        {
-          key: "manual",
-          icon: <FileAddOutlined />,
-          label: "新建文本文件",
-          onClick: () => setDocumentModalOpen(true),
-        },
-        {
-          key: "markdown",
-          icon: <PlusOutlined />,
-          label: "导入 Markdown",
-          onClick: () => markdownInputRef.current?.click(),
-        },
-        {
-          key: "pdf",
-          icon: <FolderOpenOutlined />,
-          label: "导入 PDF",
-          onClick: () => pdfInputRef.current?.click(),
-        },
-      ]}
-    />
-  );
+  async function handleLocalFileSelection(file: File) {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith(".pdf")) {
+      await handlePdfImport(file);
+      return;
+    }
+    if (lowerName.endsWith(".md")) {
+      await handleMarkdownImport(file);
+      return;
+    }
+    if (lowerName.endsWith(".txt")) {
+      await handleTextImport(file);
+      return;
+    }
+    message.warning("当前前端已开放 DOCX 入口，但后端暂未接入 DOCX 解析。");
+  }
+
+  function handleConfirmImportSource() {
+    if (!library) {
+      return;
+    }
+    if (selectedImportSource === "custom") {
+      setSourceModalOpen(false);
+      navigateTo("/detail/knowlege", library.id, "note");
+      return;
+    }
+    setSourceFlowStep(0);
+    setSourceFiles([]);
+    setSourceModalOpen(false);
+    navigateTo("/detail/knowlege", library.id, "source");
+  }
+
+  function handleSourceFlowFiles(fileList: FileList) {
+    const selectedFiles = Array.from(fileList);
+    const oversizedFiles = selectedFiles.filter((file) => file.size > 50 * 1024 * 1024);
+    if (oversizedFiles.length > 0) {
+      message.warning("存在超过 50MB 的文件，已自动跳过。");
+    }
+
+    setSourceFiles((current) => {
+      const currentKeys = new Set(current.map((item) => `${item.name}-${item.size}`));
+      const availableSlots = Math.max(0, 5 - current.length);
+      const nextFiles = selectedFiles
+        .filter((file) => file.size <= 50 * 1024 * 1024)
+        .filter((file) => !currentKeys.has(`${file.name}-${file.size}`))
+        .slice(0, availableSlots)
+        .map((file) => ({
+          id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
+          name: file.name,
+          size: file.size,
+          progress: 0,
+          file,
+        }));
+
+      if (nextFiles.length === 0 && current.length >= 5) {
+        message.warning("单次最多上传 5 个文件。");
+      }
+
+      return [...current, ...nextFiles];
+    });
+  }
+
+  function updateChunkingNumericOption(key: keyof ChunkingOptions, value: number | null) {
+    if (value === null) {
+      return;
+    }
+    setChunkingOptions((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateChunkingStrategy(strategy: ChunkingStrategy) {
+    setChunkingOptions((current) => ({ ...current, strategy }));
+  }
+
+  function buildChunkingPayload() {
+    return {
+      ...chunkingOptions,
+      separators: chunkingOptions.separators.length > 0 ? chunkingOptions.separators : DEFAULT_CHUNKING_OPTIONS.separators,
+    };
+  }
+
+  async function importSourceFlowFile(file: File) {
+    if (!library) {
+      return;
+    }
+
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith(".pdf")) {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("label", "source");
+      formData.append("chunking_options", JSON.stringify(buildChunkingPayload()));
+      const response = await fetch(`${API_BASE_URL}/api/libraries/${library.id}/documents/import-pdf`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(payload?.detail ?? `${file.name} 导入失败`);
+      }
+      return;
+    }
+
+    if (lowerName.endsWith(".md") || lowerName.endsWith(".txt")) {
+      const content = await file.text();
+      await apiRequest(`/api/libraries/${library.id}/documents`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: file.name.replace(/\.[^.]+$/, ""),
+          content,
+          label: "source",
+          source_format: lowerName.endsWith(".md") ? "markdown" : "manual",
+          chunking_options: buildChunkingPayload(),
+        }),
+      });
+      return;
+    }
+
+    throw new Error(`${file.name} 暂未接入后端解析，目前仅支持 PDF、TXT、MD。`);
+  }
+
+  async function handleSubmitSourceImport() {
+    if (!library || sourceFiles.length === 0) {
+      return;
+    }
+
+    setSourceImportSubmitting(true);
+    const failedItems: string[] = [];
+
+    try {
+      for (const item of sourceFiles) {
+        try {
+          await importSourceFlowFile(item.file);
+        } catch (error) {
+          failedItems.push(error instanceof Error ? error.message : `${item.name} 导入失败`);
+        }
+      }
+
+      if (failedItems.length === sourceFiles.length) {
+        throw new Error(failedItems.join("；"));
+      }
+
+      if (failedItems.length > 0) {
+        message.warning(`部分文件未导入：${failedItems.join("；")}`);
+      } else {
+        message.success("文件已导入知识库");
+      }
+
+      setSourceFiles([]);
+      setSourceFlowStep(0);
+      await loadLibrary();
+      navigateTo("/detail/knowlege", library.id);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "文件导入失败");
+    } finally {
+      setSourceImportSubmitting(false);
+    }
+  }
+
+  function renderFlowSteps(activeStep: UploadFlowStep) {
+    return (
+      <div className="flow-steps-bar">
+        {["选择文件", "参数设置", "确认上传"].map((step, index) => {
+          const active = index === activeStep;
+          return (
+            <div className="flow-step" key={step}>
+              <span className={active ? "flow-step-dot active" : "flow-step-dot"} />
+              <span className={active ? "flow-step-label active" : "flow-step-label"}>{step}</span>
+              {index < 2 ? <span className="flow-step-line" /> : null}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  function renderChunkingField(field: ChunkingFieldDescriptor) {
+    if (field.key === "separators") {
+      return (
+        <TextArea
+          value={chunkingOptionsToTextarea(chunkingOptions.separators)}
+          rows={6}
+          placeholder={field.placeholder ?? undefined}
+          onChange={(event) =>
+            setChunkingOptions((current) => ({
+              ...current,
+              separators: textareaToSeparators(event.target.value),
+            }))
+          }
+        />
+      );
+    }
+
+    return (
+      <InputNumber
+        className="chunking-number-input"
+        size="large"
+        min={field.min_value ?? undefined}
+        max={field.max_value ?? undefined}
+        step={field.step ?? undefined}
+        value={chunkingOptions[field.key as keyof ChunkingOptions] as number}
+        onChange={(value) => updateChunkingNumericOption(field.key as keyof ChunkingOptions, value)}
+      />
+    );
+  }
+
+  function renderChunkingStep() {
+    return (
+      <section className="workspace-panel source-flow-panel">
+        <button
+          type="button"
+          className="exit-flow-button"
+          onClick={() => navigateTo("/detail/knowlege", library!.id)}
+        >
+          <span className="exit-flow-icon">
+            <ArrowLeftOutlined />
+          </span>
+          <span>退出</span>
+        </button>
+
+        {renderFlowSteps(1)}
+
+        <div className="chunking-layout">
+          <div className="chunking-main-card">
+            <div className="chunking-section-head">
+              <Title level={4} className="chunking-section-title">
+                数据处理方式
+              </Title>
+              <Text className="chunking-section-desc">
+                为当前 {sourceFiles.length} 个文件选择文本分块策略，后续检索效果会直接受这里的切分方式影响。
+              </Text>
+            </div>
+
+            {chunkingError ? (
+              <Alert type="error" showIcon message="分块策略加载失败" description={chunkingError} />
+            ) : null}
+
+            <div className="chunking-strategy-grid">
+              {chunkingStrategies.map((strategy) => {
+                const selected = strategy.key === chunkingOptions.strategy;
+                return (
+                  <button
+                    key={strategy.key}
+                    type="button"
+                    className={selected ? "chunking-strategy-card active" : "chunking-strategy-card"}
+                    onClick={() => updateChunkingStrategy(strategy.key)}
+                  >
+                    <span className="chunking-strategy-title">{strategy.label}</span>
+                    <span className="chunking-strategy-desc">{strategy.description}</span>
+                    <span className="chunking-strategy-meta">
+                      适用：{strategy.recommended_for.join(" / ")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="chunking-form-card">
+              <div className="chunking-form-head">
+                <Title level={5} className="chunking-form-title">
+                  参数配置
+                </Title>
+                <Text className="chunking-form-subtitle">
+                  {activeChunkingStrategy?.parameter_hints.join(" ")}
+                </Text>
+              </div>
+
+              <div className="chunking-fields">
+                {activeChunkingStrategy?.fields.map((field) => (
+                  <div className="chunking-field-row" key={field.key}>
+                    <div className="chunking-field-copy">
+                      <Text className="chunking-field-label">{field.label}</Text>
+                      <Text className="chunking-field-help">{field.help_text}</Text>
+                    </div>
+                    <div className="chunking-field-control">{renderChunkingField(field)}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <aside className="chunking-side-card">
+            <Title level={5} className="chunking-side-title">
+              当前配置摘要
+            </Title>
+            <div className="chunking-summary-list">
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">分块方式</Text>
+                <Text className="chunking-summary-value">{activeChunkingStrategy?.label ?? "-"}</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">最大长度</Text>
+                <Text className="chunking-summary-value">{chunkingOptions.max_chunk_size}</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">块间重叠</Text>
+                <Text className="chunking-summary-value">{chunkingOptions.chunk_overlap}</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">最小长度</Text>
+                <Text className="chunking-summary-value">{chunkingOptions.min_chunk_length}</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">句子窗口</Text>
+                <Text className="chunking-summary-value">{chunkingOptions.sentence_window_size}</Text>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div className="source-flow-footer source-flow-footer-between">
+          <Button size="large" onClick={() => setSourceFlowStep(0)}>
+            上一步
+          </Button>
+          <Button
+            className="primary-cta source-next-button"
+            type="primary"
+            size="large"
+            disabled={chunkingLoading}
+            onClick={() => setSourceFlowStep(2)}
+          >
+            下一步
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
+  function renderConfirmStep() {
+    return (
+      <section className="workspace-panel source-flow-panel">
+        <button
+          type="button"
+          className="exit-flow-button"
+          onClick={() => navigateTo("/detail/knowlege", library!.id)}
+        >
+          <span className="exit-flow-icon">
+            <ArrowLeftOutlined />
+          </span>
+          <span>退出</span>
+        </button>
+
+        {renderFlowSteps(2)}
+
+        <div className="confirm-upload-layout">
+          <div className="confirm-upload-card">
+            <Title level={4} className="chunking-section-title">
+              确认上传内容
+            </Title>
+            <div className="confirm-upload-files">
+              {sourceFiles.map((item) => (
+                <div className="confirm-upload-row" key={item.id}>
+                  <div className="upload-name-cell">
+                    {getFileTypeIcon(item.name)}
+                    <span>{item.name}</span>
+                  </div>
+                  <Text className="confirm-upload-size">{formatFileSize(item.size)}</Text>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <aside className="chunking-side-card">
+            <Title level={5} className="chunking-side-title">
+              导入设置
+            </Title>
+            <div className="chunking-summary-list">
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">文件数量</Text>
+                <Text className="chunking-summary-value">{sourceFiles.length}</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">分块方式</Text>
+                <Text className="chunking-summary-value">{activeChunkingStrategy?.label ?? "-"}</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">最大长度</Text>
+                <Text className="chunking-summary-value">{chunkingOptions.max_chunk_size}</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">当前支持</Text>
+                <Text className="chunking-summary-value">PDF / TXT / MD</Text>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div className="source-flow-footer source-flow-footer-between">
+          <Button size="large" onClick={() => setSourceFlowStep(1)} disabled={sourceImportSubmitting}>
+            上一步
+          </Button>
+          <Button
+            className="primary-cta source-next-button"
+            type="primary"
+            size="large"
+            loading={sourceImportSubmitting}
+            onClick={() => void handleSubmitSourceImport()}
+          >
+            开始上传
+          </Button>
+        </div>
+      </section>
+    );
+  }
 
   const columns = [
     {
@@ -848,6 +1415,127 @@ function DetailPage(props: { datasetId: number | null }) {
                 <Spin size="large" />
               </div>
             )
+          ) : props.label === "source" ? (
+            sourceFlowStep === 0 ? (
+              <section className="workspace-panel source-flow-panel">
+                <button
+                  type="button"
+                  className="exit-flow-button"
+                  onClick={() => navigateTo("/detail/knowlege", library.id)}
+                >
+                  <span className="exit-flow-icon">
+                    <ArrowLeftOutlined />
+                  </span>
+                  <span>退出</span>
+                </button>
+
+                {renderFlowSteps(0)}
+
+                <button
+                  type="button"
+                  className={isDragActive ? "upload-dropzone active" : "upload-dropzone"}
+                  onClick={() => sourceFlowInputRef.current?.click()}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setIsDragActive(true);
+                  }}
+                  onDragLeave={(event) => {
+                    event.preventDefault();
+                    setIsDragActive(false);
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    setIsDragActive(false);
+                    if (event.dataTransfer.files?.length) {
+                      handleSourceFlowFiles(event.dataTransfer.files);
+                    }
+                  }}
+                >
+                  <span className="upload-dropzone-icon">
+                    <CloudUploadOutlined />
+                  </span>
+                  <span className="upload-dropzone-title">点击或拖动文件到此处上传</span>
+                  <span className="upload-dropzone-note">
+                    文件格式：支持 txt/docx/csv/xlsx/pdf/md/html/pptx 8 种常用文档格式
+                  </span>
+                  <span className="upload-dropzone-note">
+                    上传规则：单次最多上传 5 个文件，单个文件上限 50MB
+                  </span>
+                </button>
+
+                <div className="upload-table-shell">
+                  <div className="upload-table-header">
+                    <span>文件名</span>
+                    <span>文件上传进度</span>
+                    <span>文件大小</span>
+                    <span>操作</span>
+                  </div>
+
+                  <div className="upload-table-body">
+                    {sourceFiles.length === 0 ? (
+                      <div className="upload-empty">
+                        <Text type="secondary">请选择本地文件开始上传</Text>
+                      </div>
+                    ) : (
+                      sourceFiles.map((file) => (
+                        <div className="upload-row" key={file.id}>
+                          <div className="upload-name-cell">
+                            {getFileTypeIcon(file.name)}
+                            <span>{file.name}</span>
+                          </div>
+                          <div className="upload-progress-cell">
+                            <Progress percent={file.progress} showInfo={false} strokeColor="#22c55e" />
+                            <span className="upload-progress-text">{file.progress}%</span>
+                          </div>
+                          <div className="upload-size-cell">{formatFileSize(file.size)}</div>
+                          <div className="upload-action-cell">
+                            <Button
+                              type="text"
+                              danger
+                              icon={<DeleteOutlined />}
+                              onClick={() =>
+                                setSourceFiles((current) => current.filter((item) => item.id !== file.id))
+                              }
+                            />
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="source-flow-footer">
+                  <Button
+                    className="primary-cta source-next-button"
+                    type="primary"
+                    size="large"
+                    disabled={sourceFiles.length === 0 || sourceFiles.some((item) => item.progress < 100)}
+                    onClick={() => setSourceFlowStep(1)}
+                  >
+                    共{sourceFiles.length}个文件 下一步
+                  </Button>
+                </div>
+
+                <input
+                  ref={sourceFlowInputRef}
+                  type="file"
+                  multiple
+                  accept=".pdf,.txt,.docx,.csv,.xlsx,.md,.html,.pptx"
+                  className="hidden-input"
+                  onChange={(event) => {
+                    const files = event.target.files ? Array.from(event.target.files) : [];
+                    event.target.value = "";
+                    if (files.length > 0) {
+                      const dataTransfer = new DataTransfer();
+                      files.forEach((file) => dataTransfer.items.add(file));
+                      handleSourceFlowFiles(dataTransfer.files);
+                    }
+                  }}
+                />
+              </section>
+            ) : (
+              sourceFlowStep === 1 ? renderChunkingStep() : renderConfirmStep()
+            )
           ) : (
             <div className="detail-grid">
               <section className="workspace-panel detail-main-panel">
@@ -877,11 +1565,16 @@ function DetailPage(props: { datasetId: number | null }) {
                       placeholder="搜索文件"
                       className="search-input"
                     />
-                    <Dropdown overlay={importMenu} trigger={["click"]}>
-                      <Button className="primary-cta list-create-button" type="primary">
-                        新建/导入
-                      </Button>
-                    </Dropdown>
+                    <Button
+                      className="primary-cta list-create-button"
+                      type="primary"
+                      onClick={() => {
+                        setSelectedImportSource("local");
+                        setSourceModalOpen(true);
+                      }}
+                    >
+                      新建/导入
+                    </Button>
                   </Space>
                 </div>
 
@@ -904,6 +1597,19 @@ function DetailPage(props: { datasetId: number | null }) {
                   </div>
                 ) : null}
 
+                <input
+                  ref={localFileInputRef}
+                  type="file"
+                  accept=".pdf,.txt,.docx,.md,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  className="hidden-input"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) {
+                      void handleLocalFileSelection(file);
+                    }
+                  }}
+                />
                 <input
                   ref={markdownInputRef}
                   type="file"
@@ -930,6 +1636,79 @@ function DetailPage(props: { datasetId: number | null }) {
                     }
                   }}
                 />
+
+                <Modal
+                  open={sourceModalOpen}
+                  onCancel={() => setSourceModalOpen(false)}
+                  footer={null}
+                  centered
+                  destroyOnHidden
+                  className="create-library-modal source-select-modal"
+                  closeIcon={<span className="modal-close">×</span>}
+                >
+                  <div className="source-modal-topbar">
+                    <Title level={4} className="modal-title">
+                      选择来源
+                    </Title>
+                  </div>
+
+                  <div className="source-options-wrap">
+                    <button
+                      type="button"
+                      className={
+                        selectedImportSource === "local"
+                          ? "source-option-card active"
+                          : "source-option-card"
+                      }
+                      onClick={() => setSelectedImportSource("local")}
+                    >
+                      <span className="source-option-radio">
+                        {selectedImportSource === "local" ? (
+                          <span className="source-option-radio-dot" />
+                        ) : null}
+                      </span>
+                      <span className="source-option-copy">
+                        <span className="source-option-title">本地文件</span>
+                        <span className="source-option-desc">
+                          上传PDF、TXT、DOCX等格式的文件。
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className={
+                        selectedImportSource === "custom"
+                          ? "source-option-card active"
+                          : "source-option-card"
+                      }
+                      onClick={() => setSelectedImportSource("custom")}
+                    >
+                      <span className="source-option-radio">
+                        {selectedImportSource === "custom" ? (
+                          <span className="source-option-radio-dot" />
+                        ) : null}
+                      </span>
+                      <span className="source-option-copy">
+                        <span className="source-option-title">自定义文本</span>
+                        <span className="source-option-desc">
+                          手动输入一段文本作为数据集。
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="modal-actions">
+                    <Button
+                      className="primary-cta modal-confirm"
+                      type="primary"
+                      size="large"
+                      onClick={handleConfirmImportSource}
+                    >
+                      确认
+                    </Button>
+                  </div>
+                </Modal>
 
                 <Modal
                   open={documentModalOpen}
@@ -1034,11 +1813,7 @@ function DetailPage(props: { datasetId: number | null }) {
                     size="large"
                     value={library.index_model}
                     onChange={(value) => void saveLibraryConfig({ index_model: value })}
-                    options={[
-                      { value: "text-embedding-3-large", label: "text-embedding-3-large" },
-                      { value: "text-embedding-3-small", label: "text-embedding-3-small" },
-                      { value: "bge-m3", label: "bge-m3" },
-                    ]}
+                    options={EMBEDDING_MODEL_OPTIONS}
                   />
                 </div>
               </aside>
@@ -1066,7 +1841,7 @@ function AppContent() {
     return <ListPage activeNav="knowledge" />;
   }
   if (route.path === "/detail/knowlege") {
-    return <DetailPage datasetId={route.datasetId} />;
+    return <DetailPage datasetId={route.datasetId} label={route.label} />;
   }
   return <LandingPage />;
 }

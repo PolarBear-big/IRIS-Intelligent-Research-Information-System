@@ -12,7 +12,10 @@ dependencies = [
   "uvicorn[standard]>=0.32.0,<1.0.0",
   "pydantic-settings>=2.6.0,<3.0.0",
   "python-multipart>=0.0.20,<1.0.0",
-  "unstructured[pdf]>=0.18.15,<1.0.0"
+  "unstructured[pdf]>=0.18.15,<1.0.0",
+  "sentence-transformers>=3.0.1,<4.0.0",
+  "faiss-cpu>=1.8.0,<2.0.0",
+  "numpy>=1.26.0,<3.0.0"
 ]
 
 [tool.setuptools.packages.find]

@@ -1,7 +1,11 @@
-from fastapi import APIRouter, File, Form, UploadFile, status
+import json
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
 from app.domain.knowledge_base import (
     ChunkLabel,
+    ChunkingOptions,
+    ChunkingStrategyDescriptor,
     DocumentCreate,
     DocumentDetail,
     DocumentSettingsUpdate,
@@ -13,6 +17,7 @@ from app.domain.knowledge_base import (
     LibraryUpdate,
     SourceFormat,
 )
+from app.services.chunking import get_chunking_strategy_descriptors
 from app.services.document_ingest import parse_pdf_upload
 from app.services.knowledge_base import (
     create_document,
@@ -29,6 +34,25 @@ from app.services.knowledge_base import (
 )
 
 router = APIRouter(prefix="/libraries", tags=["libraries"])
+
+
+def _parse_chunking_options(value: str | None) -> ChunkingOptions | None:
+    if value is None or not value.strip():
+        return None
+
+    try:
+        payload = json.loads(value)
+        return ChunkingOptions.model_validate(payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid chunking_options payload.",
+        ) from exc
+
+
+@router.get("/chunking/options", response_model=list[ChunkingStrategyDescriptor])
+def list_chunking_options() -> list[ChunkingStrategyDescriptor]:
+    return get_chunking_strategy_descriptors()
 
 
 @router.get("", response_model=list[LibrarySummary])
@@ -74,9 +98,16 @@ async def import_pdf_document_item(
     library_id: int,
     file: UploadFile = File(...),
     label: ChunkLabel = Form(default=ChunkLabel.source),
+    chunking_options: str | None = Form(default=None),
 ) -> DocumentDetail:
     parsed_document = await parse_pdf_upload(file)
-    return create_parsed_document(library_id, label, SourceFormat.pdf, parsed_document)
+    return create_parsed_document(
+        library_id,
+        label,
+        SourceFormat.pdf,
+        parsed_document,
+        _parse_chunking_options(chunking_options),
+    )
 
 
 @router.get("/{library_id}/documents/{document_id}", response_model=DocumentDetail)

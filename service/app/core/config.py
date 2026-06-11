@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     app_port: int = 8000
     app_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     sqlite_path: str = "./data/iris.db"
+    vector_index_root: str = "./data/vector_indexes"
+    embedding_model_root: str = "./models/embeddings"
+    embedding_device: str = "auto"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
