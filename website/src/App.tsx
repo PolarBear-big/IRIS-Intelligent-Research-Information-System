@@ -28,6 +28,7 @@ import {
   List,
   Modal,
   Pagination,
+  Popover,
   Select,
   Space,
   Spin,
@@ -39,12 +40,16 @@ import {
 } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 
 const { Header, Content, Sider } = Layout;
 const { Title, Paragraph, Text } = Typography;
 const { TextArea } = Input;
 
-type PagePath = "/" | "/index" | "/list/app" | "/list/knowlege" | "/detail/knowlege";
+type PagePath = "/" | "/index" | "/list/app" | "/list/knowlege" | "/detail/knowlege" | "/list/chat";
 type NavKey = "chat" | "apps" | "knowledge";
 type SourceFormat = "manual" | "markdown" | "pdf";
 type ChunkLabel = "source" | "note";
@@ -55,6 +60,7 @@ type RouteState =
   | { path: "/" }
   | { path: "/index" }
   | { path: "/list/app" }
+  | { path: "/list/chat"; appId: number | null; conversationId: number | null }
   | { path: "/list/knowlege" }
   | { path: "/detail/knowlege"; datasetId: number | null; label: string | null };
 
@@ -85,10 +91,113 @@ type LibraryDetail = LibrarySummary & {
   documents: DocumentSummary[];
 };
 
+type ApplicationStatus = "draft" | "enabled" | "disabled";
+
+type ApplicationSummary = {
+  id: number;
+  name: string;
+  description: string;
+  status: ApplicationStatus;
+  chat_provider: string;
+  chat_model: string;
+  retrieval_enabled: boolean;
+  library_count: number;
+  conversation_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type ChatModelOption = {
+  provider: string;
+  label: string;
+  models: string[];
+};
+
+type ConversationSummary = {
+  id: number;
+  app_id: number;
+  title: string;
+  chat_provider: string;
+  chat_model: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type MessageRole = "system" | "user" | "assistant";
+
+type MessageRecord = {
+  id: number;
+  conversation_id: number;
+  role: MessageRole;
+  content: string;
+  created_at: string;
+};
+
+type CitationChunk = {
+  chunk_id: number;
+  library_id: number;
+  library_name: string;
+  document_id: number;
+  document_title: string;
+  page_number?: number | null;
+  chunk_index: number;
+  content: string;
+  score: number;
+};
+
+type ConversationDetail = ConversationSummary & {
+  app_name_snapshot: string;
+  opening_message_snapshot: string;
+  system_prompt_snapshot: string;
+  temperature: number;
+  max_tokens: number;
+  retrieval_enabled: boolean;
+  allow_note_chunks: boolean;
+  top_k: number;
+  require_citations: boolean;
+  fallback_to_general: boolean;
+  libraries: LibrarySummary[];
+  messages: MessageRecord[];
+};
+
+type ChatReplyResult = {
+  user_message: MessageRecord;
+  assistant_message: MessageRecord;
+  citations: CitationChunk[];
+};
+
 type CreateLibraryValues = {
   name: string;
   index_model: string;
   description: string;
+};
+
+type CreateApplicationValues = {
+  name: string;
+  description: string;
+  opening_message: string;
+  system_prompt: string;
+  chat_provider: string;
+  chat_model: string;
+  api_key?: string;
+  temperature: number;
+  max_tokens: number;
+  status: ApplicationStatus;
+  retrieval_enabled: boolean;
+  allow_note_chunks: boolean;
+  top_k: number;
+  require_citations: boolean;
+  fallback_to_general: boolean;
+  library_ids: number[];
+  clear_api_key?: boolean;
+};
+
+type ModelConnectionTestResult = {
+  ok: boolean;
+  provider: string;
+  model: string;
+  message: string;
 };
 
 type CreateDocumentValues = {
@@ -178,8 +287,20 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
 function getRoute(): RouteState {
   const url = new URL(window.location.href);
+  if (url.pathname === "/list/chat") {
+    const appIdParam = url.searchParams.get("appId");
+    const conversationIdParam = url.searchParams.get("conversationId");
+    const appId = appIdParam ? Number(appIdParam) : NaN;
+    const conversationId = conversationIdParam ? Number(conversationIdParam) : NaN;
+    return {
+      path: "/list/chat",
+      appId: Number.isFinite(appId) ? appId : null,
+      conversationId: Number.isFinite(conversationId) ? conversationId : null,
+    };
+  }
   if (url.pathname === "/detail/knowlege") {
-    const datasetId = Number(url.searchParams.get("datasetId"));
+    const datasetIdParam = url.searchParams.get("datasetId");
+    const datasetId = datasetIdParam ? Number(datasetIdParam) : NaN;
     const label = url.searchParams.get("label");
     return {
       path: "/detail/knowlege",
@@ -200,15 +321,24 @@ function getRoute(): RouteState {
 }
 
 function navigateTo(path: PagePath, datasetId?: number, label?: string | null) {
-  const url =
-    path === "/detail/knowlege" && datasetId
-      ? `/detail/knowlege?datasetId=${datasetId}${label ? `&label=${label}` : ""}`
-      : path;
+  let url: string = path;
+  if (path === "/detail/knowlege" && datasetId) {
+    url = `/detail/knowlege?datasetId=${datasetId}${label ? `&label=${label}` : ""}`;
+  }
   window.history.pushState({}, "", url);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
-function navKeyToRoute(key: NavKey): "/list/app" | "/list/knowlege" {
+function navigateToChat(appId: number, conversationId?: number) {
+  const url = `/list/chat?appId=${appId}${conversationId ? `&conversationId=${conversationId}` : ""}`;
+  window.history.pushState({}, "", url);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+function navKeyToRoute(key: NavKey): "/list/app" | "/list/knowlege" | "/list/chat" {
+  if (key === "chat") {
+    return "/list/chat";
+  }
   if (key === "knowledge") {
     return "/list/knowlege";
   }
@@ -233,6 +363,81 @@ function formatFileSize(size: number): string {
     return `${mb.toFixed(2)}MB`;
   }
   return `${Math.max(1, Math.round(size / 1024))}KB`;
+}
+
+function normalizeAssistantMarkdown(content: string): string {
+  return content
+    .replace(/\\\[((?:.|\n|\r)*?)\\\]/g, (_, expr: string) => `\n$$\n${expr.trim()}\n$$\n`)
+    .replace(/\\\(((?:.|\n|\r)*?)\\\)/g, (_, expr: string) => `$${expr.trim()}$`)
+    .replace(/\[(\d+)\]/g, (_match: string, index: string) => `[[${index}]](cite:${index})`);
+}
+
+function renderAssistantMessageWithCitations(content: string, citations: CitationChunk[]) {
+  const normalizedContent = normalizeAssistantMarkdown(content);
+
+  return (
+    <div className="chat-markdown-body">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        components={{
+          p: ({ children }) => <p className="chat-message-content">{children}</p>,
+          ul: ({ children }) => <ul className="chat-markdown-list">{children}</ul>,
+          ol: ({ children }) => <ol className="chat-markdown-list">{children}</ol>,
+          li: ({ children }) => <li>{children}</li>,
+          code: ({ className, children }) => {
+            const isBlock = Boolean(className);
+            if (isBlock) {
+              return (
+                <code className={className}>
+                  {children}
+                </code>
+              );
+            }
+            return <code className="chat-inline-code">{children}</code>;
+          },
+          pre: ({ children }) => <pre className="chat-code-block">{children}</pre>,
+          a: ({ href, children }) => (
+            href?.startsWith("cite:") ? (() => {
+              const citationIndex = Number(href.replace("cite:", "")) - 1;
+              const citation = citations[citationIndex];
+              if (!citation) {
+                return <span>{children}</span>;
+              }
+              const popoverContent = (
+                <div className="citation-popover">
+                  <Text className="citation-popover-title">
+                    {citation.library_name} / {citation.document_title}
+                    {citation.page_number ? ` / 第 ${citation.page_number} 页` : ""}
+                  </Text>
+                  <div className="citation-popover-body">{citation.content}</div>
+                </div>
+              );
+
+              return (
+                <Popover
+                  content={popoverContent}
+                  trigger="click"
+                  overlayClassName="citation-popover-overlay"
+                  placement="top"
+                >
+                  <button type="button" className="inline-citation-button">
+                    {children}
+                  </button>
+                </Popover>
+              );
+            })() : (
+              <a href={href} target="_blank" rel="noreferrer" className="chat-markdown-link">
+                {children}
+              </a>
+            )
+          ),
+        }}
+      >
+        {normalizedContent}
+      </ReactMarkdown>
+    </div>
+  );
 }
 
 function chunkingOptionsToTextarea(separators: string[]): string {
@@ -401,14 +606,244 @@ function LibraryCreateModal(props: {
   );
 }
 
+function ApplicationCreateModal(props: {
+  open: boolean;
+  initialValues?: CreateApplicationValues;
+  currentApiKeyMasked?: string | null;
+  hasApiKey?: boolean;
+  editingAppId?: number | null;
+  title: string;
+  confirmText: string;
+  loading: boolean;
+  testingConnection: boolean;
+  libraries: LibrarySummary[];
+  modelOptions: ChatModelOption[];
+  onCancel: () => void;
+  onTestConnection: (values: CreateApplicationValues) => Promise<void>;
+  onSubmit: (values: CreateApplicationValues) => Promise<void>;
+}) {
+  const [form] = Form.useForm<CreateApplicationValues>();
+  const provider = Form.useWatch("chat_provider", form) ?? "openai";
+  const activeProvider = props.modelOptions.find((item) => item.provider === provider) ?? props.modelOptions[0];
+
+  useEffect(() => {
+    if (!props.open) {
+      return;
+    }
+
+    const nextValues =
+      props.initialValues ?? {
+        name: "",
+        description: "",
+        opening_message: "",
+        system_prompt: "",
+        chat_provider: "openai",
+        chat_model: "gpt-4o-mini",
+        api_key: "",
+        temperature: 0.2,
+        max_tokens: 4000,
+        status: "draft" as ApplicationStatus,
+        retrieval_enabled: true,
+        allow_note_chunks: false,
+        top_k: 6,
+        require_citations: true,
+        fallback_to_general: false,
+        library_ids: [],
+        clear_api_key: false,
+      };
+
+    form.setFieldsValue(nextValues);
+  }, [props.open, props.initialValues, form]);
+
+  useEffect(() => {
+    if (!activeProvider) {
+      return;
+    }
+    const currentModel = form.getFieldValue("chat_model");
+    if (!activeProvider.models.includes(currentModel)) {
+      form.setFieldValue("chat_model", activeProvider.models[0]);
+    }
+  }, [activeProvider, form]);
+
+  return (
+    <Modal
+      open={props.open}
+      onCancel={props.onCancel}
+      footer={null}
+      centered
+      width={760}
+      destroyOnHidden
+      className="create-library-modal app-create-modal"
+    >
+      <div className="modal-header">
+        <Title level={4} className="modal-title">
+          {props.title}
+        </Title>
+      </div>
+
+      <Form form={form} layout="vertical" onFinish={(values) => void props.onSubmit(values)}>
+        <div className="app-form-grid">
+          <Form.Item label="应用名称" name="name" rules={[{ required: true, message: "请输入应用名称" }]}>
+            <Input size="large" placeholder="例如：文献综述助手" />
+          </Form.Item>
+          <Form.Item label="状态" name="status" rules={[{ required: true, message: "请选择状态" }]}>
+            <Select
+              size="large"
+              options={[
+                { value: "draft", label: "草稿" },
+                { value: "enabled", label: "启用" },
+                { value: "disabled", label: "停用" },
+              ]}
+            />
+          </Form.Item>
+        </div>
+
+        <Form.Item label="应用描述" name="description">
+          <Input size="large" placeholder="说明这个应用适合解决什么问题" />
+        </Form.Item>
+
+        <Form.Item label="对话开场白" name="opening_message">
+          <TextArea rows={3} placeholder="你好，我可以基于你的知识库帮助你速读论文并输出引用依据。" />
+        </Form.Item>
+
+        <Form.Item label="系统提示词" name="system_prompt">
+          <TextArea rows={5} placeholder="定义应用的行为边界、语气和回答要求。" />
+        </Form.Item>
+
+        <div className="app-form-grid app-form-grid-three">
+          <Form.Item label="模型提供商" name="chat_provider" rules={[{ required: true, message: "请选择模型提供商" }]}>
+            <Select
+              size="large"
+              options={props.modelOptions.map((item) => ({ value: item.provider, label: item.label }))}
+            />
+          </Form.Item>
+          <Form.Item label="聊天模型" name="chat_model" rules={[{ required: true, message: "请选择聊天模型" }]}>
+            <Select
+              size="large"
+              options={(activeProvider?.models ?? []).map((item) => ({ value: item, label: item }))}
+            />
+          </Form.Item>
+          <div className="app-api-key-block">
+            <Form.Item label="API Key" name="api_key">
+              <Input
+                size="large"
+                placeholder="可选：输入当前提供商的 API Key"
+                onFocus={() => {
+                  if (!props.currentApiKeyMasked) {
+                    return;
+                  }
+                  if (form.getFieldValue("api_key") === props.currentApiKeyMasked) {
+                    form.setFieldValue("api_key", "");
+                  }
+                }}
+              />
+            </Form.Item>
+            <Button
+              className="app-test-button"
+              onClick={() => {
+                void form
+                  .validateFields(["chat_provider", "chat_model", "api_key"])
+                  .then((values) => props.onTestConnection(values as CreateApplicationValues));
+              }}
+              loading={props.testingConnection}
+            >
+              测试连接
+            </Button>
+          </div>
+        </div>
+
+        <div className="app-form-grid app-form-grid-three">
+          <Form.Item label="Temperature" name="temperature">
+            <InputNumber className="app-number-input" size="large" min={0} max={2} step={0.1} />
+          </Form.Item>
+          <Form.Item label="Max Tokens" name="max_tokens">
+            <InputNumber className="app-number-input" size="large" min={256} max={32768} step={256} />
+          </Form.Item>
+          <Form.Item label="Top K" name="top_k">
+            <InputNumber className="app-number-input" size="large" min={1} max={50} step={1} />
+          </Form.Item>
+        </div>
+
+        <Form.Item label="关联知识库" name="library_ids">
+          <Select
+            mode="multiple"
+            size="large"
+            placeholder="选择应用可检索的知识库"
+            options={props.libraries.map((item) => ({ value: item.id, label: item.name }))}
+          />
+        </Form.Item>
+
+        <div className="app-switch-grid">
+          <Form.Item label="启用知识库检索" name="retrieval_enabled" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+          <Form.Item label="允许检索 Note" name="allow_note_chunks" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+          <Form.Item label="要求附引用" name="require_citations" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+          <Form.Item label="无命中时允许泛化回答" name="fallback_to_general" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+        </div>
+
+        <div className="modal-actions">
+          <Button size="large" onClick={props.onCancel}>
+            取消
+          </Button>
+          <Button className="primary-cta modal-confirm" type="primary" size="large" htmlType="submit" loading={props.loading}>
+            {props.confirmText}
+          </Button>
+        </div>
+      </Form>
+    </Modal>
+  );
+}
+
 function ListPage(props: { activeNav: NavKey }) {
   const { message } = AntdApp.useApp();
+  const [applications, setApplications] = useState<ApplicationSummary[]>([]);
+  const [loadingApplications, setLoadingApplications] = useState(false);
+  const [applicationsError, setApplicationsError] = useState<string | null>(null);
+  const [appModalOpen, setAppModalOpen] = useState(false);
+  const [editingApplication, setEditingApplication] = useState<ApplicationSummary | null>(null);
+  const [editingApplicationValues, setEditingApplicationValues] = useState<CreateApplicationValues | undefined>(undefined);
+  const [editingApplicationApiKeyMasked, setEditingApplicationApiKeyMasked] = useState<string | null>(null);
+  const [editingApplicationHasApiKey, setEditingApplicationHasApiKey] = useState(false);
+  const [appSubmitting, setAppSubmitting] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [modelOptions, setModelOptions] = useState<ChatModelOption[]>([]);
   const [libraries, setLibraries] = useState<LibrarySummary[]>([]);
   const [loadingLibraries, setLoadingLibraries] = useState(false);
   const [librariesError, setLibrariesError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingLibrary, setEditingLibrary] = useState<LibrarySummary | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  async function loadApplications() {
+    setLoadingApplications(true);
+    setApplicationsError(null);
+    try {
+      const items = await apiRequest<ApplicationSummary[]>("/api/apps");
+      setApplications(items);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "加载应用失败";
+      setApplicationsError(errorMessage);
+      message.error(errorMessage);
+    } finally {
+      setLoadingApplications(false);
+    }
+  }
+
+  async function loadAppOptions() {
+    try {
+      const items = await apiRequest<ChatModelOption[]>("/api/apps/options/models");
+      setModelOptions(items);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "加载模型配置失败");
+    }
+  }
 
   async function loadLibraries() {
     setLoadingLibraries(true);
@@ -426,10 +861,173 @@ function ListPage(props: { activeNav: NavKey }) {
   }
 
   useEffect(() => {
+    if (props.activeNav === "apps") {
+      void loadApplications();
+      void loadLibraries();
+      void loadAppOptions();
+    }
     if (props.activeNav === "knowledge") {
       void loadLibraries();
     }
   }, [props.activeNav]);
+
+  async function loadApplicationDetail(appId: number) {
+    return apiRequest<
+      CreateApplicationValues & {
+        api_key_masked?: string | null;
+        has_api_key?: boolean;
+        libraries: LibrarySummary[];
+      }
+    >(`/api/apps/${appId}`);
+  }
+
+  async function handleSubmitApplication(values: CreateApplicationValues) {
+    setAppSubmitting(true);
+    try {
+      const payload: Record<string, unknown> = {
+        ...values,
+      };
+
+      if (editingApplication) {
+        if (!values.api_key || values.api_key === editingApplicationApiKeyMasked) {
+          delete payload.api_key;
+        }
+      }
+
+      if (editingApplication) {
+        await apiRequest(`/api/apps/${editingApplication.id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        message.success("应用已更新");
+      } else {
+        await apiRequest("/api/apps", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        message.success("应用创建成功");
+      }
+      setAppModalOpen(false);
+      setEditingApplication(null);
+      setEditingApplicationValues(undefined);
+      setEditingApplicationApiKeyMasked(null);
+      setEditingApplicationHasApiKey(false);
+      await loadApplications();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "应用保存失败");
+    } finally {
+      setAppSubmitting(false);
+    }
+  }
+
+  async function handleTestApplicationConnection(values: CreateApplicationValues) {
+    setTestingConnection(true);
+    try {
+      const apiKeyValue =
+        values.api_key && values.api_key !== editingApplicationApiKeyMasked ? values.api_key : undefined;
+      const result = await apiRequest<ModelConnectionTestResult>("/api/apps/test-connection", {
+        method: "POST",
+        body: JSON.stringify({
+          chat_provider: values.chat_provider,
+          chat_model: values.chat_model,
+          api_key: apiKeyValue,
+          app_id: editingApplication?.id ?? null,
+        }),
+      });
+      message.success(result.message);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "模型连接测试失败");
+    } finally {
+      setTestingConnection(false);
+    }
+  }
+
+  async function handleDeleteApplication(appId: number) {
+    try {
+      await apiRequest<void>(`/api/apps/${appId}`, { method: "DELETE" });
+      message.success("应用已删除");
+      await loadApplications();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "删除应用失败");
+    }
+  }
+
+  async function handleChangeApplicationStatus(appId: number, status: ApplicationStatus) {
+    try {
+      await apiRequest(`/api/apps/${appId}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      message.success(status === "enabled" ? "应用已启用" : status === "disabled" ? "应用已停用" : "应用已转为草稿");
+      await loadApplications();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "更新应用状态失败");
+    }
+  }
+
+  async function handleDuplicateApplication(app: ApplicationSummary) {
+    try {
+      await apiRequest(`/api/apps/${app.id}/duplicate`, {
+        method: "POST",
+        body: JSON.stringify({ name: `${app.name}-副本` }),
+      });
+      message.success("应用副本已创建");
+      await loadApplications();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "复制应用失败");
+    }
+  }
+
+  async function handleLaunchApplication(app: ApplicationSummary) {
+    try {
+      const conversation = await apiRequest<ConversationDetail>(`/api/apps/${app.id}/conversations`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      navigateToChat(app.id, conversation.id);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "创建会话失败");
+    }
+  }
+
+  function openCreateAppModal() {
+    setEditingApplication(null);
+    setEditingApplicationValues(undefined);
+    setEditingApplicationApiKeyMasked(null);
+    setEditingApplicationHasApiKey(false);
+    setAppModalOpen(true);
+  }
+
+  async function openEditApplicationModal(app: ApplicationSummary) {
+    try {
+      const detail = await loadApplicationDetail(app.id);
+      setEditingApplicationValues({
+        name: detail.name,
+        description: detail.description,
+        opening_message: detail.opening_message,
+        system_prompt: detail.system_prompt,
+        chat_provider: detail.chat_provider,
+        chat_model: detail.chat_model,
+        temperature: detail.temperature,
+        max_tokens: detail.max_tokens,
+        status: detail.status,
+        retrieval_enabled: detail.retrieval_enabled,
+        allow_note_chunks: detail.allow_note_chunks,
+        top_k: detail.top_k,
+        require_citations: detail.require_citations,
+        fallback_to_general: detail.fallback_to_general,
+        library_ids: detail.libraries.map((item) => item.id),
+        clear_api_key: false,
+        api_key: detail.api_key_masked ?? "",
+      });
+      setEditingApplicationApiKeyMasked(detail.api_key_masked ?? null);
+      setEditingApplicationHasApiKey(Boolean(detail.has_api_key));
+      setEditingApplication(app);
+      setAppModalOpen(true);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "加载应用详情失败");
+    }
+  }
 
   async function handleSubmitLibrary(values: CreateLibraryValues) {
     setSubmitting(true);
@@ -484,21 +1082,130 @@ function ListPage(props: { activeNav: NavKey }) {
           <Title level={3} className="panel-title">
             我的应用
           </Title>
-          <Button className="panel-action" icon={<PlusOutlined />}>
+          <Button className="panel-action" icon={<PlusOutlined />} onClick={openCreateAppModal}>
             新建
           </Button>
         </div>
 
-        <div className="cards-grid">
-          <Card className="soft-card">
-            <Title level={4}>文献速读助手</Title>
-            <Paragraph>应用列表页已经成型，下一步可以继续把 Agent 创建能力接上。</Paragraph>
-          </Card>
-          <Card className="soft-card">
-            <Title level={4}>知识提炼助手</Title>
-            <Paragraph>布局遵循常见 Agent 工作台风格，右侧区后续可复用为应用详情区域。</Paragraph>
-          </Card>
-        </div>
+        {applicationsError ? (
+          <Alert
+            className="page-alert"
+            type="error"
+            showIcon
+            message="应用加载失败"
+            description={applicationsError}
+          />
+        ) : null}
+
+        {applications.length === 0 && !loadingApplications ? (
+          <div className="knowledge-empty">
+            <Text className="empty-text">还没有应用，先创建一个你的专属科研助手吧！</Text>
+          </div>
+        ) : (
+          <List
+            className="apps-list"
+            loading={loadingApplications}
+            grid={{ gutter: 18, xs: 1, md: 2, xl: 2 }}
+            dataSource={applications}
+            renderItem={(item) => {
+              const menuItems: MenuProps["items"] = [
+                {
+                  key: "edit",
+                  icon: <EditOutlined />,
+                  label: "编辑应用",
+                  onClick: () => void openEditApplicationModal(item),
+                },
+                {
+                  key: "duplicate",
+                  icon: <AppstoreOutlined />,
+                  label: "复制应用",
+                  onClick: () => void handleDuplicateApplication(item),
+                },
+                {
+                  key: "delete",
+                  icon: <DeleteOutlined />,
+                  danger: true,
+                  label: "删除应用",
+                  onClick: () => void handleDeleteApplication(item.id),
+                },
+              ];
+
+              const nextStatus =
+                item.status === "enabled" ? "disabled" : item.status === "disabled" ? "enabled" : "enabled";
+
+              return (
+                <List.Item>
+                  <Card className="soft-card app-card">
+                    <div className="app-card-head">
+                      <div className="app-card-copy">
+                        <Title level={4}>{item.name}</Title>
+                        <Text className={`app-status-badge ${item.status}`}>{item.status === "enabled" ? "已启用" : item.status === "disabled" ? "已停用" : "草稿"}</Text>
+                      </div>
+                      <div className="card-more-wrap">
+                        <Dropdown menu={{ items: menuItems }} trigger={["click"]}>
+                          <Button type="text" className="more-button" icon={<MoreOutlined />} />
+                        </Dropdown>
+                      </div>
+                    </div>
+
+                    <Paragraph className="app-card-desc" ellipsis={{ rows: 2 }}>
+                      {item.description || "这个应用还没有描述，可以用于定义回答风格、模型和知识库范围。"}
+                    </Paragraph>
+
+                    <div className="app-card-metadata">
+                      <span className="stat-pill">{item.chat_provider}</span>
+                      <span className="stat-pill">{item.chat_model}</span>
+                    </div>
+
+                    <div className="app-card-stats">
+                      <Text type="secondary">{item.library_count} 个知识库</Text>
+                      <Text type="secondary">{item.conversation_count} 个会话</Text>
+                    </div>
+
+                    <div className="app-card-footer">
+                      <Button
+                        className="app-secondary-button"
+                        onClick={() => void handleChangeApplicationStatus(item.id, nextStatus)}
+                      >
+                        {item.status === "enabled" ? "停用" : "启用"}
+                      </Button>
+                      <Button
+                        className="primary-cta app-launch-button"
+                        type="primary"
+                        onClick={() => void handleLaunchApplication(item)}
+                      >
+                        开始使用
+                      </Button>
+                    </div>
+                  </Card>
+                </List.Item>
+              );
+            }}
+          />
+        )}
+
+        <ApplicationCreateModal
+          open={appModalOpen}
+          initialValues={editingApplicationValues}
+          currentApiKeyMasked={editingApplicationApiKeyMasked}
+          hasApiKey={editingApplicationHasApiKey}
+          editingAppId={editingApplication?.id ?? null}
+          title={editingApplication ? "编辑应用" : "创建一个应用"}
+          confirmText={editingApplication ? "确认保存" : "确认创建"}
+          loading={appSubmitting}
+          testingConnection={testingConnection}
+          libraries={libraries}
+          modelOptions={modelOptions}
+          onCancel={() => {
+            setAppModalOpen(false);
+            setEditingApplication(null);
+            setEditingApplicationValues(undefined);
+            setEditingApplicationApiKeyMasked(null);
+            setEditingApplicationHasApiKey(false);
+          }}
+          onTestConnection={handleTestApplicationConnection}
+          onSubmit={handleSubmitApplication}
+        />
       </section>
     );
   }
@@ -613,7 +1320,7 @@ function ListPage(props: { activeNav: NavKey }) {
           </Title>
         </div>
         <div className="chat-placeholder">
-          <Empty description="聊天界面将在下一步接入" />
+          <Empty description="请选择一个应用开始新的会话" />
         </div>
       </section>
     );
@@ -1825,6 +2532,352 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
   );
 }
 
+function ChatPage(props: { appId: number | null; conversationId: number | null }) {
+  const { message } = AntdApp.useApp();
+  const [applications, setApplications] = useState<ApplicationSummary[]>([]);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [activeConversation, setActiveConversation] = useState<ConversationDetail | null>(null);
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [loadingConversations, setLoadingConversations] = useState(false);
+  const [loadingConversation, setLoadingConversation] = useState(false);
+  const [replying, setReplying] = useState(false);
+  const [inputValue, setInputValue] = useState("");
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [messageCitations, setMessageCitations] = useState<Record<number, CitationChunk[]>>({});
+
+  const activeAppId =
+    props.appId ??
+    (applications.length > 0 ? applications.find((item) => item.status === "enabled")?.id ?? applications[0]?.id ?? null : null);
+
+  async function loadApplications() {
+    setLoadingApps(true);
+    try {
+      const items = await apiRequest<ApplicationSummary[]>("/api/apps");
+      const enabledItems = items.filter((item) => item.status !== "disabled");
+      setApplications(enabledItems);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "加载应用失败";
+      setErrorText(errorMessage);
+      message.error(errorMessage);
+    } finally {
+      setLoadingApps(false);
+    }
+  }
+
+  async function loadConversations(appId: number) {
+    setLoadingConversations(true);
+    try {
+      const items = await apiRequest<ConversationSummary[]>(`/api/apps/${appId}/conversations`);
+      setConversations(items);
+      return items;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "加载会话失败";
+      setErrorText(errorMessage);
+      message.error(errorMessage);
+      return [];
+    } finally {
+      setLoadingConversations(false);
+    }
+  }
+
+  async function loadConversation(conversationId: number) {
+    setLoadingConversation(true);
+    try {
+      const detail = await apiRequest<ConversationDetail>(`/api/apps/conversations/${conversationId}`);
+      setActiveConversation(detail);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "加载聊天详情失败";
+      setErrorText(errorMessage);
+      message.error(errorMessage);
+    } finally {
+      setLoadingConversation(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadApplications();
+  }, []);
+
+  useEffect(() => {
+    if (!activeAppId) {
+      setConversations([]);
+      setActiveConversation(null);
+      return;
+    }
+
+    void (async () => {
+      const items = await loadConversations(activeAppId);
+      if (props.conversationId !== null) {
+        if (!items.some((item) => item.id === props.conversationId)) {
+          if (items.length > 0) {
+            navigateToChat(activeAppId, items[0].id);
+          } else {
+            navigateToChat(activeAppId);
+          }
+          return;
+        }
+        await loadConversation(props.conversationId);
+        return;
+      }
+      if (items.length > 0) {
+        navigateToChat(activeAppId, items[0].id);
+      } else {
+        setActiveConversation(null);
+      }
+    })();
+  }, [activeAppId, props.conversationId]);
+
+  async function handleCreateConversation(appId: number) {
+    try {
+      const detail = await apiRequest<ConversationDetail>(`/api/apps/${appId}/conversations`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await loadConversations(appId);
+      navigateToChat(appId, detail.id);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "创建会话失败");
+    }
+  }
+
+  async function handleDeleteConversation(conversationId: number) {
+    if (!activeAppId) {
+      return;
+    }
+    try {
+      await apiRequest<void>(`/api/apps/conversations/${conversationId}`, { method: "DELETE" });
+      const nextItems = await loadConversations(activeAppId);
+      setMessageCitations((current) => {
+        const next = { ...current };
+        delete next[conversationId];
+        return next;
+      });
+      if (nextItems.length > 0) {
+        navigateToChat(activeAppId, nextItems[0].id);
+      } else {
+        navigateToChat(activeAppId);
+      }
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "删除会话失败");
+    }
+  }
+
+  async function handleSendMessage() {
+    if (!activeConversation || !inputValue.trim() || replying) {
+      return;
+    }
+    setReplying(true);
+    try {
+      const result = await apiRequest<ChatReplyResult>(`/api/apps/conversations/${activeConversation.id}/reply`, {
+        method: "POST",
+        body: JSON.stringify({ content: inputValue.trim() }),
+      });
+      setActiveConversation((current) =>
+        current
+          ? {
+              ...current,
+              messages: [...current.messages, result.user_message, result.assistant_message],
+            }
+          : current
+      );
+      if (result.citations.length > 0) {
+        setMessageCitations((current) => ({
+          ...current,
+          [result.assistant_message.id]: result.citations,
+        }));
+      }
+      setInputValue("");
+      if (activeAppId) {
+        await loadConversations(activeAppId);
+      }
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "发送消息失败");
+    } finally {
+      setReplying(false);
+    }
+  }
+
+  const activeApp = applications.find((item) => item.id === activeAppId) ?? null;
+
+  return (
+    <Layout className="workspace-shell">
+      <WorkspaceNav
+        activeNav="chat"
+        onChange={(key) => {
+          if (key === "chat") {
+            if (activeAppId) {
+              navigateToChat(activeAppId, props.conversationId ?? undefined);
+            } else {
+              navigateTo("/list/chat");
+            }
+            return;
+          }
+          navigateTo(navKeyToRoute(key));
+        }}
+      />
+      <Layout className="workspace-main">
+        <Content className="workspace-content">
+          <div className="chat-layout">
+            <aside className="workspace-panel chat-sidebar">
+              <div className="chat-sidebar-head">
+                <Title level={3} className="panel-title">
+                  聊天
+                </Title>
+                {activeAppId ? (
+                  <Button className="panel-action" icon={<PlusOutlined />} onClick={() => void handleCreateConversation(activeAppId)}>
+                    新建会话
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="chat-app-strip">
+                <Select
+                  size="large"
+                  value={activeAppId ?? undefined}
+                  placeholder="选择应用"
+                  loading={loadingApps}
+                  onChange={(value) => navigateToChat(value)}
+                  options={applications.map((item) => ({
+                    value: item.id,
+                    label: `${item.name}${item.status === "draft" ? " · 草稿" : ""}`,
+                  }))}
+                />
+              </div>
+
+              <div className="chat-conversation-list">
+                {loadingConversations ? (
+                  <div className="chat-list-loading">
+                    <Spin />
+                  </div>
+                ) : conversations.length === 0 ? (
+                  <div className="chat-list-empty">
+                    <Text type="secondary">当前应用还没有会话</Text>
+                  </div>
+                ) : (
+                  conversations.map((item) => {
+                    const active = item.id === props.conversationId;
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        className={active ? "chat-conversation-card active" : "chat-conversation-card"}
+                        onClick={() => activeAppId && navigateToChat(activeAppId, item.id)}
+                      >
+                        <span className="chat-conversation-title">{item.title}</span>
+                        <span className="chat-conversation-meta">
+                          {formatDate(item.updated_at)} · {item.message_count} 条消息
+                        </span>
+                        <span
+                          className="chat-conversation-delete"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleDeleteConversation(item.id);
+                          }}
+                        >
+                          <DeleteOutlined />
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </aside>
+
+            <section className="workspace-panel chat-main-panel">
+              {errorText ? (
+                <Alert className="page-alert" type="error" showIcon message="聊天页加载失败" description={errorText} />
+              ) : null}
+
+              {!activeApp ? (
+                <div className="chat-placeholder">
+                  <Empty description="请选择一个应用开始聊天" />
+                </div>
+              ) : loadingConversation ? (
+                <div className="detail-loading">
+                  <Spin size="large" />
+                </div>
+              ) : !activeConversation ? (
+                <div className="chat-placeholder">
+                  <Empty description="当前应用还没有会话，点击左侧“新建会话”开始" />
+                </div>
+              ) : (
+                <div className="chat-thread-shell">
+                  <div className="chat-thread-head">
+                    <div>
+                      <Title level={4} className="chat-thread-title">
+                        {activeConversation.title}
+                      </Title>
+                      <Text className="chat-thread-subtitle">
+                        {activeConversation.app_name_snapshot}
+                        {activeConversation.libraries.length > 0
+                          ? ` · 已关联 ${activeConversation.libraries.length} 个知识库`
+                          : " · 未关联知识库"}
+                      </Text>
+                    </div>
+                  </div>
+
+                  <div className="chat-thread-messages">
+                    {activeConversation.messages.map((item) => {
+                      const citations = messageCitations[item.id] ?? [];
+                      const isUser = item.role === "user";
+                      return (
+                        <div key={item.id} className={isUser ? "chat-message-row user" : "chat-message-row assistant"}>
+                          <div className={isUser ? "chat-message-avatar user" : "chat-message-avatar assistant"}>
+                            {isUser ? "你" : "AI"}
+                          </div>
+                          <div className="chat-message-stack">
+                            <Text className="chat-message-role">{isUser ? "你" : "文献阅读助手"}</Text>
+                            <div className={isUser ? "chat-message-bubble user" : "chat-message-bubble assistant"}>
+                              {isUser ? (
+                                <Paragraph className="chat-message-content">{item.content}</Paragraph>
+                              ) : (
+                                renderAssistantMessageWithCitations(item.content, citations)
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="chat-input-bar">
+                    <TextArea
+                      value={inputValue}
+                      rows={4}
+                      placeholder="输入你的问题，若应用绑定了知识库，回答会尽量给出对应依据。"
+                      onChange={(event) => setInputValue(event.target.value)}
+                      onPressEnter={(event) => {
+                        if (!event.shiftKey) {
+                          event.preventDefault();
+                          void handleSendMessage();
+                        }
+                      }}
+                    />
+                    <div className="chat-input-actions">
+                      <Text className="chat-input-hint">
+                        Enter 发送，Shift + Enter 换行
+                      </Text>
+                      <Button
+                        className="primary-cta"
+                        type="primary"
+                        loading={replying}
+                        disabled={!inputValue.trim()}
+                        onClick={() => void handleSendMessage()}
+                      >
+                        发送
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        </Content>
+      </Layout>
+    </Layout>
+  );
+}
+
 function AppContent() {
   const [route, setRoute] = useState<RouteState>(getRoute());
 
@@ -1836,6 +2889,9 @@ function AppContent() {
 
   if (route.path === "/list/app") {
     return <ListPage activeNav="apps" />;
+  }
+  if (route.path === "/list/chat") {
+    return <ChatPage appId={route.appId} conversationId={route.conversationId} />;
   }
   if (route.path === "/list/knowlege") {
     return <ListPage activeNav="knowledge" />;

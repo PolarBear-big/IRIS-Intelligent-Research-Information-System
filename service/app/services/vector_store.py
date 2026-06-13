@@ -118,3 +118,28 @@ def delete_document_vectors(
 def delete_library_vector_index(library_id: int) -> None:
     index_path = _library_index_path(library_id)
     index_path.unlink(missing_ok=True)
+
+
+def search_library_vectors(
+    library_id: int,
+    query_vector: list[float],
+    top_k: int,
+) -> list[tuple[int, float]]:
+    index_path = _library_index_path(library_id)
+    if not index_path.exists():
+        return []
+
+    faiss = _load_faiss()
+    import numpy as np
+
+    index = faiss.read_index(str(index_path))
+    query = np.asarray([query_vector], dtype="float32")
+    limit = max(1, top_k)
+    scores, ids = index.search(query, limit)
+
+    matches: list[tuple[int, float]] = []
+    for chunk_id, score in zip(ids[0].tolist(), scores[0].tolist(), strict=False):
+        if int(chunk_id) == -1:
+            continue
+        matches.append((int(chunk_id), float(score)))
+    return matches

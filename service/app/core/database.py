@@ -74,6 +74,73 @@ def init_db() -> None:
                 FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE,
                 FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS apps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                opening_message TEXT NOT NULL DEFAULT '',
+                system_prompt TEXT NOT NULL DEFAULT '',
+                chat_provider TEXT NOT NULL DEFAULT 'openai',
+                chat_model TEXT NOT NULL DEFAULT 'gpt-4o-mini',
+                api_key TEXT,
+                temperature REAL NOT NULL DEFAULT 0.2,
+                max_tokens INTEGER NOT NULL DEFAULT 4000,
+                status TEXT NOT NULL DEFAULT 'draft',
+                retrieval_enabled INTEGER NOT NULL DEFAULT 1,
+                allow_note_chunks INTEGER NOT NULL DEFAULT 0,
+                top_k INTEGER NOT NULL DEFAULT 6,
+                require_citations INTEGER NOT NULL DEFAULT 1,
+                fallback_to_general INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS app_libraries (
+                app_id INTEGER NOT NULL,
+                library_id INTEGER NOT NULL,
+                PRIMARY KEY (app_id, library_id),
+                FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE,
+                FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                app_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                app_name_snapshot TEXT NOT NULL,
+                opening_message_snapshot TEXT NOT NULL DEFAULT '',
+                system_prompt_snapshot TEXT NOT NULL DEFAULT '',
+                chat_provider TEXT NOT NULL,
+                chat_model TEXT NOT NULL,
+                temperature REAL NOT NULL DEFAULT 0.2,
+                max_tokens INTEGER NOT NULL DEFAULT 4000,
+                retrieval_enabled INTEGER NOT NULL DEFAULT 1,
+                allow_note_chunks INTEGER NOT NULL DEFAULT 0,
+                top_k INTEGER NOT NULL DEFAULT 6,
+                require_citations INTEGER NOT NULL DEFAULT 1,
+                fallback_to_general INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS conversation_libraries (
+                conversation_id INTEGER NOT NULL,
+                library_id INTEGER NOT NULL,
+                PRIMARY KEY (conversation_id, library_id),
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+                FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
             """
         )
         columns = {
@@ -108,5 +175,51 @@ def init_db() -> None:
         }
         if "page_number" not in chunk_columns:
             connection.execute("ALTER TABLE chunks ADD COLUMN page_number INTEGER")
+        app_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(apps)").fetchall()
+        }
+        if app_columns and "opening_message" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN opening_message TEXT NOT NULL DEFAULT ''")
+        if app_columns and "system_prompt" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN system_prompt TEXT NOT NULL DEFAULT ''")
+        if app_columns and "chat_provider" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN chat_provider TEXT NOT NULL DEFAULT 'openai'")
+        if app_columns and "chat_model" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN chat_model TEXT NOT NULL DEFAULT 'gpt-4o-mini'")
+        if app_columns and "api_key" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN api_key TEXT")
+        if app_columns and "temperature" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN temperature REAL NOT NULL DEFAULT 0.2")
+        if app_columns and "max_tokens" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN max_tokens INTEGER NOT NULL DEFAULT 4000")
+        if app_columns and "status" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN status TEXT NOT NULL DEFAULT 'draft'")
+        if app_columns and "retrieval_enabled" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN retrieval_enabled INTEGER NOT NULL DEFAULT 1")
+        if app_columns and "allow_note_chunks" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN allow_note_chunks INTEGER NOT NULL DEFAULT 0")
+        if app_columns and "top_k" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN top_k INTEGER NOT NULL DEFAULT 6")
+        if app_columns and "require_citations" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN require_citations INTEGER NOT NULL DEFAULT 1")
+        if app_columns and "fallback_to_general" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN fallback_to_general INTEGER NOT NULL DEFAULT 0")
+        if app_columns and "updated_at" not in app_columns:
+            connection.execute(
+                "ALTER TABLE apps ADD COLUMN updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
+            )
+        conversation_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(conversations)").fetchall()
+        }
+        if conversation_columns and "temperature" not in conversation_columns:
+            connection.execute(
+                "ALTER TABLE conversations ADD COLUMN temperature REAL NOT NULL DEFAULT 0.2"
+            )
+        if conversation_columns and "max_tokens" not in conversation_columns:
+            connection.execute(
+                "ALTER TABLE conversations ADD COLUMN max_tokens INTEGER NOT NULL DEFAULT 4000"
+            )
         vector_root = resolve_vector_index_root()
         vector_root.mkdir(parents=True, exist_ok=True)
