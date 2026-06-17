@@ -120,24 +120,44 @@ def _rebuild_document_content(connection: sqlite3.Connection, document_id: int) 
     return "\n\n".join(row["content"] for row in rows)
 
 
-def list_libraries() -> list[LibrarySummary]:
+def _get_owned_library_row(
+    connection: sqlite3.Connection,
+    user_id: int,
+    library_id: int,
+) -> sqlite3.Row:
+    row = connection.execute(
+        """
+        SELECT id, owner_user_id, index_model
+        FROM libraries
+        WHERE id = ? AND owner_user_id = ?
+        """,
+        (library_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+    return row
+
+
+def list_libraries(user_id: int) -> list[LibrarySummary]:
     query = """
         SELECT
             l.id,
             l.name,
             l.description,
             l.index_model,
+            l.is_public,
             l.created_at,
             COUNT(DISTINCT d.id) AS document_count,
             COUNT(c.id) AS chunk_count
         FROM libraries l
         LEFT JOIN documents d ON d.library_id = l.id
         LEFT JOIN chunks c ON c.document_id = d.id
+        WHERE l.owner_user_id = ?
         GROUP BY l.id
         ORDER BY l.created_at DESC, l.id DESC
     """
     with get_connection() as connection:
-        rows = connection.execute(query).fetchall()
+        rows = connection.execute(query, (user_id,)).fetchall()
     return [LibrarySummary(**dict(row)) for row in rows]
 
 
@@ -152,7 +172,7 @@ def build_public_knowledge_graph() -> KnowledgeGraphSnapshot:
             FROM chunks c
             JOIN documents d ON d.id = c.document_id
             JOIN libraries l ON l.id = d.library_id
-            WHERE d.source_type = ? AND d.is_enabled = 1
+            WHERE d.source_type = ? AND d.is_enabled = 1 AND l.is_public = 1
             ORDER BY c.id DESC
             LIMIT 1200
             """,
@@ -259,7 +279,7 @@ def get_public_graph_analytics() -> PublicGraphAnalytics:
             FROM documents d
             JOIN libraries l ON l.id = d.library_id
             LEFT JOIN chunks c ON c.document_id = d.id
-            WHERE d.source_type = ? AND d.is_enabled = 1
+            WHERE d.source_type = ? AND d.is_enabled = 1 AND l.is_public = 1
             """,
             (ChunkLabel.source.value,),
         ).fetchone()
@@ -271,7 +291,7 @@ def get_public_graph_analytics() -> PublicGraphAnalytics:
                 COUNT(DISTINCT d.id) AS value
             FROM libraries l
             JOIN documents d ON d.library_id = l.id
-            WHERE d.source_type = ? AND d.is_enabled = 1
+            WHERE d.source_type = ? AND d.is_enabled = 1 AND l.is_public = 1
             GROUP BY l.id
             ORDER BY value DESC, l.id DESC
             LIMIT 6
@@ -317,6 +337,7 @@ def list_public_topic_documents(topic_id: str) -> GraphTopicDocumentPackage:
             LEFT JOIN chunks c_all ON c_all.document_id = d.id
             WHERE d.source_type = ?
                 AND d.is_enabled = 1
+                AND l.is_public = 1
                 AND LOWER(c_match.content) LIKE ?
             GROUP BY d.id
             ORDER BY matched_chunk_count DESC, chunk_count DESC, d.created_at DESC, d.id DESC
@@ -385,6 +406,7 @@ def _resolve_cloned_document_title(
 
 
 def clone_public_topic_documents(
+    user_id: int,
     topic_id: str,
     target_library_id: int,
     document_ids: list[int] | None = None,
@@ -398,8 +420,8 @@ def clone_public_topic_documents(
     selected_document_ids = {item for item in (document_ids or []) if item > 0}
     with get_connection() as connection:
         library_row = connection.execute(
-            "SELECT id, index_model FROM libraries WHERE id = ?",
-            (target_library_id,),
+            "SELECT id, index_model FROM libraries WHERE id = ? AND owner_user_id = ?",
+            (target_library_id, user_id),
         ).fetchone()
         if library_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
@@ -414,8 +436,10 @@ def clone_public_topic_documents(
                 d.source_format
             FROM documents d
             JOIN chunks c ON c.document_id = d.id
+            JOIN libraries l ON l.id = d.library_id
             WHERE d.source_type = ?
                 AND d.is_enabled = 1
+                AND l.is_public = 1
                 AND LOWER(c.content) LIKE ?
             ORDER BY d.id DESC
             LIMIT 24
@@ -482,6 +506,7 @@ def clone_public_topic_documents(
                 ],
             )
             cloned_document = create_parsed_document(
+                user_id,
                 target_library_id,
                 ChunkLabel(document_row["source_type"]),
                 SourceFormat(document_row["source_format"]),
@@ -502,6 +527,7 @@ def clone_public_topic_documents(
 
 
 def preview_public_topic_clone(
+    user_id: int,
     topic_id: str,
     target_library_id: int,
     document_ids: list[int] | None = None,
@@ -516,8 +542,8 @@ def preview_public_topic_clone(
 
     with get_connection() as connection:
         library_row = connection.execute(
-            "SELECT id FROM libraries WHERE id = ?",
-            (target_library_id,),
+            "SELECT id FROM libraries WHERE id = ? AND owner_user_id = ?",
+            (target_library_id, user_id),
         ).fetchone()
         if library_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
@@ -529,8 +555,10 @@ def preview_public_topic_clone(
                 d.title
             FROM documents d
             JOIN chunks c ON c.document_id = d.id
+            JOIN libraries l ON l.id = d.library_id
             WHERE d.source_type = ?
                 AND d.is_enabled = 1
+                AND l.is_public = 1
                 AND LOWER(c.content) LIKE ?
             ORDER BY d.id DESC
             LIMIT 24
@@ -575,19 +603,21 @@ def preview_public_topic_clone(
     )
 
 
-def create_library(payload: LibraryCreate) -> LibrarySummary:
+def create_library(user_id: int, payload: LibraryCreate) -> LibrarySummary:
     try:
         with get_connection() as connection:
             row = connection.execute(
                 """
-                INSERT INTO libraries (name, description, index_model)
-                VALUES (?, ?, ?)
-                RETURNING id, name, description, index_model, created_at
+                INSERT INTO libraries (owner_user_id, name, description, index_model, is_public)
+                VALUES (?, ?, ?, ?, ?)
+                RETURNING id, name, description, index_model, is_public, created_at
                 """,
                 (
+                    user_id,
                     payload.name.strip(),
                     payload.description.strip(),
                     payload.index_model.strip(),
+                    1 if payload.is_public else 0,
                 ),
             ).fetchone()
     except sqlite3.IntegrityError as exc:
@@ -599,7 +629,7 @@ def create_library(payload: LibraryCreate) -> LibrarySummary:
     return LibrarySummary(**dict(row), document_count=0, chunk_count=0)
 
 
-def get_library(library_id: int) -> LibraryDetail:
+def get_library(user_id: int, library_id: int) -> LibraryDetail:
     with get_connection() as connection:
         library_row = connection.execute(
             """
@@ -608,16 +638,17 @@ def get_library(library_id: int) -> LibraryDetail:
                 l.name,
                 l.description,
                 l.index_model,
+                l.is_public,
                 l.created_at,
                 COUNT(DISTINCT d.id) AS document_count,
                 COUNT(c.id) AS chunk_count
             FROM libraries l
             LEFT JOIN documents d ON d.library_id = l.id
             LEFT JOIN chunks c ON c.document_id = d.id
-            WHERE l.id = ?
+            WHERE l.id = ? AND l.owner_user_id = ?
             GROUP BY l.id
             """,
-            (library_id,),
+            (library_id, user_id),
         ).fetchone()
         if library_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
@@ -648,8 +679,8 @@ def get_library(library_id: int) -> LibraryDetail:
     return LibraryDetail(**dict(library_row), documents=documents)
 
 
-def update_library(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
-    current_detail = get_library(library_id)
+def update_library(user_id: int, library_id: int, payload: LibraryUpdate) -> LibrarySummary:
+    current_detail = get_library(user_id, library_id)
     if current_detail.index_model != payload.index_model.strip() and current_detail.document_count > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -661,15 +692,17 @@ def update_library(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
             row = connection.execute(
                 """
                 UPDATE libraries
-                SET name = ?, description = ?, index_model = ?
-                WHERE id = ?
-                RETURNING id, name, description, index_model, created_at
+                SET name = ?, description = ?, index_model = ?, is_public = ?
+                WHERE id = ? AND owner_user_id = ?
+                RETURNING id, name, description, index_model, is_public, created_at
                 """,
                 (
                     payload.name.strip(),
                     payload.description.strip(),
                     payload.index_model.strip(),
+                    1 if payload.is_public else 0,
                     library_id,
+                    user_id,
                 ),
             ).fetchone()
     except sqlite3.IntegrityError as exc:
@@ -686,33 +719,29 @@ def update_library(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
         name=row["name"],
         description=row["description"],
         index_model=row["index_model"],
+        is_public=bool(row["is_public"]),
         created_at=row["created_at"],
         document_count=current_detail.document_count,
         chunk_count=current_detail.chunk_count,
     )
 
 
-def delete_library(library_id: int) -> None:
+def delete_library(user_id: int, library_id: int) -> None:
     with get_connection() as connection:
         row = connection.execute(
-            "DELETE FROM libraries WHERE id = ? RETURNING id",
-            (library_id,),
+            "DELETE FROM libraries WHERE id = ? AND owner_user_id = ? RETURNING id",
+            (library_id, user_id),
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
     delete_library_vector_index(library_id)
 
 
-def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
+def create_document(user_id: int, library_id: int, payload: DocumentCreate) -> DocumentDetail:
     parsed_chunks = chunk_text(payload.content, payload.chunking_options)
 
     with get_connection() as connection:
-        library_row = connection.execute(
-            "SELECT id, index_model FROM libraries WHERE id = ?",
-            (library_id,),
-        ).fetchone()
-        if library_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+        library_row = _get_owned_library_row(connection, user_id, library_id)
 
         document_row = connection.execute(
             """
@@ -766,10 +795,11 @@ def create_document(library_id: int, payload: DocumentCreate) -> DocumentDetail:
     )
 
 
-def update_document(library_id: int, document_id: int, payload: DocumentUpdate) -> DocumentDetail:
+def update_document(user_id: int, library_id: int, document_id: int, payload: DocumentUpdate) -> DocumentDetail:
     parsed_chunks = chunk_text(payload.content, payload.chunking_options)
 
     with get_connection() as connection:
+        _get_owned_library_row(connection, user_id, library_id)
         document_row = connection.execute(
             """
             UPDATE documents
@@ -790,12 +820,7 @@ def update_document(library_id: int, document_id: int, payload: DocumentUpdate) 
         if document_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
-        library_row = connection.execute(
-            "SELECT id, index_model FROM libraries WHERE id = ?",
-            (library_id,),
-        ).fetchone()
-        if library_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+        library_row = _get_owned_library_row(connection, user_id, library_id)
 
         delete_document_vectors(connection, library_id, document_id)
         connection.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
@@ -830,8 +855,9 @@ def update_document(library_id: int, document_id: int, payload: DocumentUpdate) 
     )
 
 
-def get_document(library_id: int, document_id: int) -> DocumentDetail:
+def get_document(user_id: int, library_id: int, document_id: int) -> DocumentDetail:
     with get_connection() as connection:
+        _get_owned_library_row(connection, user_id, library_id)
         document_row = connection.execute(
             """
             SELECT
@@ -886,14 +912,9 @@ def get_document(library_id: int, document_id: int) -> DocumentDetail:
     )
 
 
-def update_chunk(library_id: int, document_id: int, chunk_id: int, payload: ChunkUpdate) -> ChunkRecord:
+def update_chunk(user_id: int, library_id: int, document_id: int, chunk_id: int, payload: ChunkUpdate) -> ChunkRecord:
     with get_connection() as connection:
-        library_row = connection.execute(
-            "SELECT id, index_model FROM libraries WHERE id = ?",
-            (library_id,),
-        ).fetchone()
-        if library_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+        library_row = _get_owned_library_row(connection, user_id, library_id)
 
         chunk_row = connection.execute(
             """
@@ -924,8 +945,9 @@ def update_chunk(library_id: int, document_id: int, chunk_id: int, payload: Chun
         return chunk_record
 
 
-def delete_chunk(library_id: int, document_id: int, chunk_id: int) -> DocumentDetail:
+def delete_chunk(user_id: int, library_id: int, document_id: int, chunk_id: int) -> DocumentDetail:
     with get_connection() as connection:
+        _get_owned_library_row(connection, user_id, library_id)
         document_row = connection.execute(
             """
             SELECT id, library_id, title, source_type, source_format, processing_status,
@@ -996,8 +1018,9 @@ def delete_chunk(library_id: int, document_id: int, chunk_id: int) -> DocumentDe
     )
 
 
-def delete_document(library_id: int, document_id: int) -> None:
+def delete_document(user_id: int, library_id: int, document_id: int) -> None:
     with get_connection() as connection:
+        _get_owned_library_row(connection, user_id, library_id)
         delete_document_vectors(connection, library_id, document_id)
         row = connection.execute(
             """
@@ -1012,6 +1035,7 @@ def delete_document(library_id: int, document_id: int) -> None:
 
 
 def create_parsed_document(
+    user_id: int,
     library_id: int,
     label: ChunkLabel,
     source_format: SourceFormat,
@@ -1022,12 +1046,7 @@ def create_parsed_document(
     document_content = "\n\n".join(chunk.content for chunk in parsed_chunks) or parsed_document.content
 
     with get_connection() as connection:
-        library_row = connection.execute(
-            "SELECT id, index_model FROM libraries WHERE id = ?",
-            (library_id,),
-        ).fetchone()
-        if library_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
+        library_row = _get_owned_library_row(connection, user_id, library_id)
 
         document_row = connection.execute(
             """
@@ -1082,11 +1101,13 @@ def create_parsed_document(
 
 
 def update_document_settings(
+    user_id: int,
     library_id: int,
     document_id: int,
     payload: DocumentSettingsUpdate,
 ) -> DocumentSummary:
     with get_connection() as connection:
+        _get_owned_library_row(connection, user_id, library_id)
         row = connection.execute(
             """
             UPDATE documents

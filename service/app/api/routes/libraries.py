@@ -1,6 +1,9 @@
 import json
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+
+from app.core.auth import get_current_user
+from app.domain.auth import UserProfile
 
 from app.domain.knowledge_base import (
     ChunkLabel,
@@ -96,8 +99,10 @@ def get_public_graph_topic_documents_item(topic_id: str) -> GraphTopicDocumentPa
 def clone_public_graph_topic_item(
     topic_id: str,
     payload: GraphTopicCloneRequest,
+    current_user: UserProfile = Depends(get_current_user),
 ) -> GraphTopicCloneResult:
     return clone_public_topic_documents(
+        current_user.id,
         topic_id,
         payload.library_id,
         payload.document_ids,
@@ -109,8 +114,10 @@ def clone_public_graph_topic_item(
 def preview_public_graph_topic_clone_item(
     topic_id: str,
     payload: GraphTopicCloneRequest,
+    current_user: UserProfile = Depends(get_current_user),
 ) -> GraphTopicClonePreview:
     return preview_public_topic_clone(
+        current_user.id,
         topic_id,
         payload.library_id,
         payload.document_ids,
@@ -119,28 +126,41 @@ def preview_public_graph_topic_clone_item(
 
 
 @router.get("", response_model=list[LibrarySummary])
-def list_library_items() -> list[LibrarySummary]:
-    return list_libraries()
+def list_library_items(current_user: UserProfile = Depends(get_current_user)) -> list[LibrarySummary]:
+    return list_libraries(current_user.id)
 
 
 @router.post("", response_model=LibrarySummary, status_code=status.HTTP_201_CREATED)
-def create_library_item(payload: LibraryCreate) -> LibrarySummary:
-    return create_library(payload)
+def create_library_item(
+    payload: LibraryCreate,
+    current_user: UserProfile = Depends(get_current_user),
+) -> LibrarySummary:
+    return create_library(current_user.id, payload)
 
 
 @router.get("/{library_id}", response_model=LibraryDetail)
-def get_library_item(library_id: int) -> LibraryDetail:
-    return get_library(library_id)
+def get_library_item(
+    library_id: int,
+    current_user: UserProfile = Depends(get_current_user),
+) -> LibraryDetail:
+    return get_library(current_user.id, library_id)
 
 
 @router.put("/{library_id}", response_model=LibrarySummary)
-def update_library_item(library_id: int, payload: LibraryUpdate) -> LibrarySummary:
-    return update_library(library_id, payload)
+def update_library_item(
+    library_id: int,
+    payload: LibraryUpdate,
+    current_user: UserProfile = Depends(get_current_user),
+) -> LibrarySummary:
+    return update_library(current_user.id, library_id, payload)
 
 
 @router.delete("/{library_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_library_item(library_id: int) -> None:
-    delete_library(library_id)
+def delete_library_item(
+    library_id: int,
+    current_user: UserProfile = Depends(get_current_user),
+) -> None:
+    delete_library(current_user.id, library_id)
 
 
 @router.post(
@@ -148,8 +168,12 @@ def delete_library_item(library_id: int) -> None:
     response_model=DocumentDetail,
     status_code=status.HTTP_201_CREATED,
 )
-def create_document_item(library_id: int, payload: DocumentCreate) -> DocumentDetail:
-    return create_document(library_id, payload)
+def create_document_item(
+    library_id: int,
+    payload: DocumentCreate,
+    current_user: UserProfile = Depends(get_current_user),
+) -> DocumentDetail:
+    return create_document(current_user.id, library_id, payload)
 
 
 @router.post(
@@ -162,9 +186,11 @@ async def import_pdf_document_item(
     file: UploadFile = File(...),
     label: ChunkLabel = Form(default=ChunkLabel.source),
     chunking_options: str | None = Form(default=None),
+    current_user: UserProfile = Depends(get_current_user),
 ) -> DocumentDetail:
     parsed_document = await parse_pdf_upload(file)
     return create_parsed_document(
+        current_user.id,
         library_id,
         label,
         SourceFormat.pdf,
@@ -174,8 +200,12 @@ async def import_pdf_document_item(
 
 
 @router.get("/{library_id}/documents/{document_id}", response_model=DocumentDetail)
-def get_document_item(library_id: int, document_id: int) -> DocumentDetail:
-    return get_document(library_id, document_id)
+def get_document_item(
+    library_id: int,
+    document_id: int,
+    current_user: UserProfile = Depends(get_current_user),
+) -> DocumentDetail:
+    return get_document(current_user.id, library_id, document_id)
 
 
 @router.put("/{library_id}/documents/{document_id}", response_model=DocumentDetail)
@@ -183,8 +213,9 @@ def update_document_item(
     library_id: int,
     document_id: int,
     payload: DocumentUpdate,
+    current_user: UserProfile = Depends(get_current_user),
 ) -> DocumentDetail:
-    return update_document(library_id, document_id, payload)
+    return update_document(current_user.id, library_id, document_id, payload)
 
 
 @router.patch(
@@ -195,16 +226,21 @@ def update_document_settings_item(
     library_id: int,
     document_id: int,
     payload: DocumentSettingsUpdate,
+    current_user: UserProfile = Depends(get_current_user),
 ) -> DocumentSummary:
-    return update_document_settings(library_id, document_id, payload)
+    return update_document_settings(current_user.id, library_id, document_id, payload)
 
 
 @router.delete(
     "/{library_id}/documents/{document_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def delete_document_item(library_id: int, document_id: int) -> None:
-    delete_document(library_id, document_id)
+def delete_document_item(
+    library_id: int,
+    document_id: int,
+    current_user: UserProfile = Depends(get_current_user),
+) -> None:
+    delete_document(current_user.id, library_id, document_id)
 
 
 @router.patch(
@@ -216,8 +252,9 @@ def update_chunk_item(
     document_id: int,
     chunk_id: int,
     payload: ChunkUpdate,
+    current_user: UserProfile = Depends(get_current_user),
 ) -> ChunkRecord:
-    return update_chunk(library_id, document_id, chunk_id, payload)
+    return update_chunk(current_user.id, library_id, document_id, chunk_id, payload)
 
 
 @router.delete(
@@ -228,5 +265,6 @@ def delete_chunk_item(
     library_id: int,
     document_id: int,
     chunk_id: int,
+    current_user: UserProfile = Depends(get_current_user),
 ) -> DocumentDetail:
-    return delete_chunk(library_id, document_id, chunk_id)
+    return delete_chunk(current_user.id, library_id, document_id, chunk_id)

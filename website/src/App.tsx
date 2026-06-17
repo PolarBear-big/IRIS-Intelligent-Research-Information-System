@@ -63,6 +63,8 @@ type ChunkingStrategy = "fixed_size" | "recursive" | "semantic";
 type RouteState =
   | { path: "/" }
   | { path: "/index" }
+  | { path: "/login" }
+  | { path: "/register" }
   | { path: "/list/app" }
   | { path: "/list/chat"; appId: number | null; conversationId: number | null }
   | { path: "/graph/public" }
@@ -80,6 +82,7 @@ type LibrarySummary = {
   name: string;
   description: string;
   index_model: string;
+  is_public: boolean;
   created_at: string;
   document_count: number;
   chunk_count: number;
@@ -353,6 +356,7 @@ type CreateLibraryValues = {
   name: string;
   index_model: string;
   description: string;
+  is_public: boolean;
 };
 
 type CreateApplicationValues = {
@@ -436,8 +440,21 @@ type ChunkingOptions = {
   sentence_window_size: number;
 };
 
+type UserProfile = {
+  id: number;
+  username: string;
+  created_at: string;
+};
+
+type AuthToken = {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+};
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 const PAGE_SIZE = 8;
+const AUTH_TOKEN_KEY = "iris_auth_token";
 const EMBEDDING_MODEL_OPTIONS = [{ value: "bge-m3", label: "bge-m3" }];
 const DEFAULT_CHUNKING_OPTIONS: ChunkingOptions = {
   strategy: "recursive",
@@ -497,9 +514,12 @@ const navItems: Array<{ key: NavKey; label: string; icon: ReactNode }> = [
 ];
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
+  const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
   const response = await fetch(`${API_BASE_URL}${path}`, {
     headers: {
-      "Content-Type": "application/json",
+      ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
     ...init,
@@ -519,6 +539,12 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
 function getRoute(): RouteState {
   const url = new URL(window.location.href);
+  if (url.pathname === "/login") {
+    return { path: "/login" };
+  }
+  if (url.pathname === "/register") {
+    return { path: "/register" };
+  }
   if (url.pathname === "/list/chat") {
     const appIdParam = url.searchParams.get("appId");
     const conversationIdParam = url.searchParams.get("conversationId");
@@ -583,6 +609,11 @@ function navigateTo(
     url = `/detail/knowlege?${params.toString()}`;
   }
   window.history.pushState({}, "", url);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+function navigateToSimple(path: "/" | "/index" | "/login" | "/register" | "/list/app" | "/list/knowlege" | "/list/chat" | "/graph/public") {
+  window.history.pushState({}, "", path);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
@@ -784,6 +815,7 @@ function getFileTypeIcon(filename: string) {
 }
 
 function LandingPage() {
+  const hasToken = Boolean(window.localStorage.getItem(AUTH_TOKEN_KEY));
   return (
     <Layout className="landing-shell">
       <Header className="landing-header">
@@ -791,8 +823,8 @@ function LandingPage() {
           <div className="nav-logo-placeholder" aria-label="logo placeholder" />
           <Space size={28} className="nav-actions">
             <Text className="nav-link">社区</Text>
-            <Text className="nav-link">登录</Text>
-            <Button className="primary-cta" type="primary" onClick={() => navigateTo("/list/app")}>
+            <Text className="nav-link" onClick={() => navigateToSimple("/login")}>登录</Text>
+            <Button className="primary-cta" type="primary" onClick={() => navigateToSimple(hasToken ? "/list/app" : "/login")}>
               立即开始
             </Button>
           </Space>
@@ -807,7 +839,7 @@ function LandingPage() {
             className="primary-cta hero-cta"
             type="primary"
             size="large"
-            onClick={() => navigateTo("/list/app")}
+            onClick={() => navigateToSimple(hasToken ? "/list/app" : "/login")}
           >
             立即开始
           </Button>
@@ -820,26 +852,111 @@ function LandingPage() {
   );
 }
 
-function WorkspaceNav(props: { activeNav: NavKey; onChange: (key: NavKey) => void }) {
+function WorkspaceNav(props: {
+  activeNav: NavKey;
+  onChange: (key: NavKey) => void;
+  username?: string;
+  onLogout?: () => void;
+}) {
   return (
     <Sider width={112} className="workspace-sider">
       <div className="workspace-sider-inner">
-        {navItems.map((item) => {
-          const active = item.key === props.activeNav;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              className={active ? "nav-tile active" : "nav-tile"}
-              onClick={() => props.onChange(item.key)}
-            >
-              <span className="nav-tile-icon">{item.icon}</span>
-              <span className="nav-tile-label">{item.label}</span>
-            </button>
-          );
-        })}
+        <div className="workspace-nav-group">
+          {navItems.map((item) => {
+            const active = item.key === props.activeNav;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={active ? "nav-tile active" : "nav-tile"}
+                onClick={() => props.onChange(item.key)}
+              >
+                <span className="nav-tile-icon">{item.icon}</span>
+                <span className="nav-tile-label">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        {props.username && props.onLogout ? (
+          <div className="workspace-sider-footer">
+            <div className="workspace-user-card">
+              <Text className="workspace-user-name" ellipsis={{ tooltip: props.username }}>
+                {props.username}
+              </Text>
+            </div>
+            <Button type="link" className="workspace-logout-button" onClick={props.onLogout}>
+              退出
+            </Button>
+          </div>
+        ) : null}
       </div>
     </Sider>
+  );
+}
+
+function AuthPage(props: { mode: "login" | "register"; onSuccess: (payload: AuthToken) => void }) {
+  const { message } = AntdApp.useApp();
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit(values: { username: string; password: string; confirmPassword?: string }) {
+    if (props.mode === "register" && values.password !== values.confirmPassword) {
+      message.error("两次输入的密码不一致");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const payload = await apiRequest<AuthToken>(`/api/auth/${props.mode}`, {
+        method: "POST",
+        body: JSON.stringify({
+          username: values.username.trim(),
+          password: values.password,
+        }),
+      });
+      props.onSuccess(payload);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : `${props.mode === "login" ? "登录" : "注册"}失败`);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Layout className="landing-shell">
+      <Content className="landing-content">
+        <Card className="auth-card soft-card">
+          <Title level={3} className="auth-title">
+            {props.mode === "login" ? "登录 IRIS" : "注册 IRIS"}
+          </Title>
+          <Paragraph className="auth-subtitle">
+            使用用户名和密码进入你的科研工作区。
+          </Paragraph>
+          <Form layout="vertical" onFinish={(values) => void handleSubmit(values as { username: string; password: string; confirmPassword?: string })}>
+            <Form.Item label="用户名" name="username" rules={[{ required: true, message: "请输入用户名" }]}>
+              <Input size="large" placeholder="请输入用户名" />
+            </Form.Item>
+            <Form.Item label="密码" name="password" rules={[{ required: true, message: "请输入密码" }]}>
+              <Input.Password size="large" placeholder="请输入密码" />
+            </Form.Item>
+            {props.mode === "register" ? (
+              <Form.Item label="确认密码" name="confirmPassword" rules={[{ required: true, message: "请再次输入密码" }]}>
+                <Input.Password size="large" placeholder="请再次输入密码" />
+              </Form.Item>
+            ) : null}
+            <div className="auth-actions">
+              <Button className="primary-cta" type="primary" htmlType="submit" size="large" loading={submitting} block>
+                {props.mode === "login" ? "登录" : "注册"}
+              </Button>
+              <Button
+                type="link"
+                onClick={() => navigateToSimple(props.mode === "login" ? "/register" : "/login")}
+              >
+                {props.mode === "login" ? "没有账号？去注册" : "已有账号？去登录"}
+              </Button>
+            </div>
+          </Form>
+        </Card>
+      </Content>
+    </Layout>
   );
 }
 
@@ -861,6 +978,7 @@ function LibraryCreateModal(props: {
           name: "",
           index_model: "bge-m3",
           description: "",
+          is_public: false,
         }
       );
     }
@@ -890,6 +1008,9 @@ function LibraryCreateModal(props: {
         </Form.Item>
         <Form.Item label="知识库介绍" name="description">
           <TextArea rows={4} placeholder="这个知识库还没有介绍~" />
+        </Form.Item>
+        <Form.Item label="公开到公共图谱" name="is_public" valuePropName="checked">
+          <Switch />
         </Form.Item>
 
         <div className="modal-actions">
@@ -1135,7 +1256,7 @@ function ApplicationCreateModal(props: {
   );
 }
 
-function ListPage(props: { activeNav: NavKey }) {
+function ListPage(props: { activeNav: NavKey; username: string; onLogout: () => void }) {
   const { message } = AntdApp.useApp();
   const [applications, setApplications] = useState<ApplicationSummary[]>([]);
   const [loadingApplications, setLoadingApplications] = useState(false);
@@ -1638,6 +1759,7 @@ function ListPage(props: { activeNav: NavKey }) {
                   name: editingLibrary.name,
                   description: editingLibrary.description,
                   index_model: editingLibrary.index_model,
+                  is_public: editingLibrary.is_public,
                 }
               : undefined
           }
@@ -1673,6 +1795,8 @@ function ListPage(props: { activeNav: NavKey }) {
     <Layout className="workspace-shell">
       <WorkspaceNav
         activeNav={props.activeNav}
+        username={props.username}
+        onLogout={props.onLogout}
         onChange={(key) => {
           navigateTo(navKeyToRoute(key));
         }}
@@ -1693,6 +1817,8 @@ function DetailPage(props: {
   label: string | null;
   documentId: number | null;
   highlightChunkId: number | null;
+  username: string;
+  onLogout: () => void;
 }) {
   const { message } = AntdApp.useApp();
   const [library, setLibrary] = useState<LibraryDetail | null>(null);
@@ -2032,14 +2158,10 @@ function DetailPage(props: {
       const formData = new FormData();
       formData.append("file", file);
       formData.append("label", "source");
-      const response = await fetch(`${API_BASE_URL}/api/libraries/${library.id}/documents/import-pdf`, {
+      await apiRequest(`/api/libraries/${library.id}/documents/import-pdf`, {
         method: "POST",
         body: formData,
       });
-      if (!response.ok) {
-        const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(payload?.detail ?? "PDF 导入失败");
-      }
       message.success(`PDF ${file.name} 已导入`);
       await loadLibrary();
     } catch (error) {
@@ -2138,14 +2260,10 @@ function DetailPage(props: {
       formData.append("file", file);
       formData.append("label", "source");
       formData.append("chunking_options", JSON.stringify(buildChunkingPayload()));
-      const response = await fetch(`${API_BASE_URL}/api/libraries/${library.id}/documents/import-pdf`, {
+      await apiRequest(`/api/libraries/${library.id}/documents/import-pdf`, {
         method: "POST",
         body: formData,
       });
-      if (!response.ok) {
-        const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(payload?.detail ?? `${file.name} 导入失败`);
-      }
       return;
     }
 
@@ -2613,6 +2731,8 @@ function DetailPage(props: {
     <Layout className="workspace-shell">
       <WorkspaceNav
         activeNav="knowledge"
+        username={props.username}
+        onLogout={props.onLogout}
         onChange={(key) => {
           navigateTo(navKeyToRoute(key));
         }}
@@ -3089,6 +3209,14 @@ function DetailPage(props: {
                     options={EMBEDDING_MODEL_OPTIONS}
                   />
                 </div>
+
+                <div className="config-block">
+                  <Text className="config-label">公开到公共图谱</Text>
+                  <Switch
+                    checked={library.is_public}
+                    onChange={(checked) => void saveLibraryConfig({ is_public: checked })}
+                  />
+                </div>
               </aside>
             </div>
           )}
@@ -3098,7 +3226,7 @@ function DetailPage(props: {
   );
 }
 
-function ChatPage(props: { appId: number | null; conversationId: number | null }) {
+function ChatPage(props: { appId: number | null; conversationId: number | null; username: string; onLogout: () => void }) {
   const { message } = AntdApp.useApp();
   const [applications, setApplications] = useState<ApplicationSummary[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -3489,6 +3617,8 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
     <Layout className="workspace-shell">
       <WorkspaceNav
         activeNav="chat"
+        username={props.username}
+        onLogout={props.onLogout}
         onChange={(key) => {
           if (key === "chat") {
             if (activeAppId) {
@@ -3918,7 +4048,7 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
   );
 }
 
-function PublicGraphPage() {
+function PublicGraphPage(props: { username: string; onLogout: () => void }) {
   const { message } = AntdApp.useApp();
   const [graph, setGraph] = useState<KnowledgeGraphSnapshot | null>(null);
   const [analytics, setAnalytics] = useState<PublicGraphAnalytics | null>(null);
@@ -4166,6 +4296,8 @@ function PublicGraphPage() {
     <Layout className="workspace-shell">
       <WorkspaceNav
         activeNav="graph"
+        username={props.username}
+        onLogout={props.onLogout}
         onChange={(key) => {
           navigateTo(navKeyToRoute(key));
         }}
@@ -4540,6 +4672,8 @@ function PublicGraphPage() {
 
 function AppContent() {
   const [route, setRoute] = useState<RouteState>(getRoute());
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
 
   useEffect(() => {
     const handlePopState = () => setRoute(getRoute());
@@ -4547,17 +4681,103 @@ function AppContent() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
+  useEffect(() => {
+    const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
+    if (!token) {
+      setCurrentUser(null);
+      setAuthChecked(true);
+      return;
+    }
+
+    void (async () => {
+      try {
+        const user = await apiRequest<UserProfile>("/api/auth/me");
+        setCurrentUser(user);
+      } catch {
+        window.localStorage.removeItem(AUTH_TOKEN_KEY);
+        setCurrentUser(null);
+      } finally {
+        setAuthChecked(true);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!authChecked) {
+      return;
+    }
+    const protectedPath =
+      route.path === "/list/app" ||
+      route.path === "/list/knowlege" ||
+      route.path === "/list/chat" ||
+      route.path === "/detail/knowlege" ||
+      route.path === "/graph/public";
+    if (protectedPath && !currentUser) {
+      navigateToSimple("/login");
+    }
+  }, [authChecked, currentUser, route.path]);
+
+  async function handleLogout() {
+    try {
+      await apiRequest<void>("/api/auth/logout", {
+        method: "POST",
+      });
+    } catch {
+      // ignore logout request errors and clear local state anyway
+    } finally {
+      window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      setCurrentUser(null);
+      navigateToSimple("/login");
+    }
+  }
+
+  if (!authChecked) {
+    return (
+      <Layout className="landing-shell">
+        <Content className="landing-content">
+          <Spin size="large" />
+        </Content>
+      </Layout>
+    );
+  }
+
+  if (route.path === "/login") {
+    return (
+      <AuthPage
+        mode="login"
+        onSuccess={(payload) => {
+          window.localStorage.setItem(AUTH_TOKEN_KEY, payload.access_token);
+          setCurrentUser(payload.user);
+          navigateToSimple("/list/app");
+        }}
+      />
+    );
+  }
+
+  if (route.path === "/register") {
+    return (
+      <AuthPage
+        mode="register"
+        onSuccess={(payload) => {
+          window.localStorage.setItem(AUTH_TOKEN_KEY, payload.access_token);
+          setCurrentUser(payload.user);
+          navigateToSimple("/list/app");
+        }}
+      />
+    );
+  }
+
   if (route.path === "/list/app") {
-    return <ListPage activeNav="apps" />;
+    return <ListPage activeNav="apps" username={currentUser?.username ?? ""} onLogout={() => void handleLogout()} />;
   }
   if (route.path === "/list/chat") {
-    return <ChatPage appId={route.appId} conversationId={route.conversationId} />;
+    return <ChatPage appId={route.appId} conversationId={route.conversationId} username={currentUser?.username ?? ""} onLogout={() => void handleLogout()} />;
   }
   if (route.path === "/graph/public") {
-    return <PublicGraphPage />;
+    return <PublicGraphPage username={currentUser?.username ?? ""} onLogout={() => void handleLogout()} />;
   }
   if (route.path === "/list/knowlege") {
-    return <ListPage activeNav="knowledge" />;
+    return <ListPage activeNav="knowledge" username={currentUser?.username ?? ""} onLogout={() => void handleLogout()} />;
   }
   if (route.path === "/detail/knowlege") {
     return (
@@ -4566,6 +4786,8 @@ function AppContent() {
         label={route.label}
         documentId={route.documentId}
         highlightChunkId={route.highlightChunkId}
+        username={currentUser?.username ?? ""}
+        onLogout={() => void handleLogout()}
       />
     );
   }

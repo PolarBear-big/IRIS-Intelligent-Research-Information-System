@@ -139,14 +139,27 @@ textarea {
   background: #ffffff !important;
   border-right: 1px solid rgba(19, 36, 71, 0.08);
   box-shadow: 10px 0 30px rgba(33, 53, 85, 0.04);
+  position: sticky !important;
+  top: 0;
+  align-self: flex-start;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .workspace-sider-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  height: 100vh;
   padding: 24px 14px;
+}
+
+.workspace-nav-group {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
 }
 
 .nav-tile {
@@ -178,6 +191,48 @@ textarea {
   background: linear-gradient(180deg, #ffffff 0%, #f2f7ff 100%);
   box-shadow: 0 16px 28px rgba(37, 99, 235, 0.16);
   transform: translateY(-2px);
+}
+
+.workspace-sider-footer {
+  width: 100%;
+  margin-top: auto;
+  padding-top: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.workspace-user-card {
+  width: 84px;
+  min-height: 64px;
+  padding: 12px 10px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #f8fbff 0%, #f1f6ff 100%);
+  border: 1px solid rgba(37, 99, 235, 0.12);
+  box-shadow: 0 14px 26px rgba(37, 99, 235, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.workspace-user-name {
+  width: 100%;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b !important;
+}
+
+.workspace-logout-button.ant-btn {
+  padding: 0;
+  height: auto;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.workspace-logout-button.ant-btn:hover {
+  color: #2563eb !important;
 }
 
 .workspace-main {

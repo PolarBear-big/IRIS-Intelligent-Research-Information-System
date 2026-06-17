@@ -130,14 +130,14 @@ def _mask_api_key(value: str | None) -> str | None:
     return f"{value[:2]}****{value[-4:]}"
 
 
-def _ensure_library_ids_exist(connection: sqlite3.Connection, library_ids: list[int]) -> None:
+def _ensure_library_ids_exist(connection: sqlite3.Connection, user_id: int, library_ids: list[int]) -> None:
     if not library_ids:
         return
 
     placeholders = ",".join("?" for _ in library_ids)
     rows = connection.execute(
-        f"SELECT id FROM libraries WHERE id IN ({placeholders})",
-        library_ids,
+        f"SELECT id FROM libraries WHERE owner_user_id = ? AND id IN ({placeholders})",
+        [user_id, *library_ids],
     ).fetchall()
     found_ids = {row["id"] for row in rows}
     missing_ids = [library_id for library_id in library_ids if library_id not in found_ids]
@@ -146,6 +146,35 @@ def _ensure_library_ids_exist(connection: sqlite3.Connection, library_ids: list[
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Libraries not found: {missing_ids}",
         )
+
+
+def _get_owned_app_row(connection: sqlite3.Connection, user_id: int, app_id: int) -> sqlite3.Row:
+    row = connection.execute(
+        "SELECT id, owner_user_id, api_key FROM apps WHERE id = ? AND owner_user_id = ?",
+        (app_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
+    return row
+
+
+def _get_owned_conversation_row(
+    connection: sqlite3.Connection,
+    user_id: int,
+    conversation_id: int,
+) -> sqlite3.Row:
+    row = connection.execute(
+        """
+        SELECT c.id, c.app_id
+        FROM conversations c
+        JOIN apps a ON a.id = c.app_id
+        WHERE c.id = ? AND a.owner_user_id = ?
+        """,
+        (conversation_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
+    return row
 
 
 def _replace_app_libraries(connection: sqlite3.Connection, app_id: int, library_ids: list[int]) -> None:
@@ -181,7 +210,7 @@ def _get_bound_libraries(connection: sqlite3.Connection, app_id: int) -> list[Li
     return [LibrarySummary(**dict(row)) for row in rows]
 
 
-def _build_application_detail(connection: sqlite3.Connection, app_id: int) -> ApplicationDetail:
+def _build_application_detail(connection: sqlite3.Connection, user_id: int, app_id: int) -> ApplicationDetail:
     row = connection.execute(
         """
         SELECT
@@ -209,10 +238,10 @@ def _build_application_detail(connection: sqlite3.Connection, app_id: int) -> Ap
         FROM apps a
         LEFT JOIN app_libraries al ON al.app_id = a.id
         LEFT JOIN conversations c ON c.app_id = a.id
-        WHERE a.id = ?
+        WHERE a.id = ? AND a.owner_user_id = ?
         GROUP BY a.id
         """,
-        (app_id,),
+        (app_id, user_id),
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
@@ -230,7 +259,11 @@ def _build_application_detail(connection: sqlite3.Connection, app_id: int) -> Ap
     return ApplicationDetail(**payload)
 
 
-def _build_conversation_detail(connection: sqlite3.Connection, conversation_id: int) -> ConversationDetail:
+def _build_conversation_detail(
+    connection: sqlite3.Connection,
+    user_id: int,
+    conversation_id: int,
+) -> ConversationDetail:
     row = connection.execute(
         """
         SELECT
@@ -255,11 +288,12 @@ def _build_conversation_detail(connection: sqlite3.Connection, conversation_id: 
             c.updated_at,
             COUNT(m.id) AS message_count
         FROM conversations c
+        JOIN apps a ON a.id = c.app_id
         LEFT JOIN messages m ON m.conversation_id = c.id
-        WHERE c.id = ?
+        WHERE c.id = ? AND a.owner_user_id = ?
         GROUP BY c.id
         """,
-        (conversation_id,),
+        (conversation_id, user_id),
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
@@ -324,7 +358,11 @@ def _normalize_model_name(model_name: str) -> str:
     return model_name.strip()
 
 
-def _get_conversation_runtime(connection: sqlite3.Connection, conversation_id: int) -> sqlite3.Row:
+def _get_conversation_runtime(
+    connection: sqlite3.Connection,
+    user_id: int,
+    conversation_id: int,
+) -> sqlite3.Row:
     row = connection.execute(
         """
         SELECT
@@ -347,9 +385,9 @@ def _get_conversation_runtime(connection: sqlite3.Connection, conversation_id: i
             a.api_key
         FROM conversations c
         JOIN apps a ON a.id = c.app_id
-        WHERE c.id = ?
+        WHERE c.id = ? AND a.owner_user_id = ?
         """,
-        (conversation_id,),
+        (conversation_id, user_id),
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
@@ -598,11 +636,17 @@ def _create_chat_trace(
     return int(trace_row["id"])
 
 
-def get_chat_trace_by_message(message_id: int) -> ChatTraceDetail:
+def get_chat_trace_by_message(user_id: int, message_id: int) -> ChatTraceDetail:
     with get_connection() as connection:
         row = connection.execute(
-            "SELECT * FROM chat_traces WHERE assistant_message_id = ?",
-            (message_id,),
+            """
+            SELECT t.*
+            FROM chat_traces t
+            JOIN conversations c ON c.id = t.conversation_id
+            JOIN apps a ON a.id = c.app_id
+            WHERE t.assistant_message_id = ? AND a.owner_user_id = ?
+            """,
+            (message_id, user_id),
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trace not found.")
@@ -674,13 +718,13 @@ def _generate_chat_completion(
     return content.strip()
 
 
-def test_model_connection(payload: ModelConnectionTestRequest) -> ModelConnectionTestResult:
+def test_model_connection(user_id: int, payload: ModelConnectionTestRequest) -> ModelConnectionTestResult:
     stored_api_key: str | None = None
     if payload.app_id is not None:
         with get_connection() as connection:
             row = connection.execute(
-                "SELECT api_key FROM apps WHERE id = ?",
-                (payload.app_id,),
+                "SELECT api_key FROM apps WHERE id = ? AND owner_user_id = ?",
+                (payload.app_id, user_id),
             ).fetchone()
             if row is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
@@ -710,7 +754,7 @@ def test_model_connection(payload: ModelConnectionTestRequest) -> ModelConnectio
     )
 
 
-def list_applications() -> list[ApplicationSummary]:
+def list_applications(user_id: int) -> list[ApplicationSummary]:
     with get_connection() as connection:
         rows = connection.execute(
             """
@@ -730,9 +774,11 @@ def list_applications() -> list[ApplicationSummary]:
             FROM apps a
             LEFT JOIN app_libraries al ON al.app_id = a.id
             LEFT JOIN conversations c ON c.app_id = a.id
+            WHERE a.owner_user_id = ?
             GROUP BY a.id
             ORDER BY a.updated_at DESC, a.id DESC
-            """
+            """,
+            (user_id,),
         ).fetchall()
 
     items: list[ApplicationSummary] = []
@@ -767,22 +813,23 @@ def list_agent_mode_options() -> list[AgentModeOption]:
     return AGENT_MODE_OPTIONS
 
 
-def create_application(payload: ApplicationCreate) -> ApplicationDetail:
+def create_application(user_id: int, payload: ApplicationCreate) -> ApplicationDetail:
     try:
         with get_connection() as connection:
-            _ensure_library_ids_exist(connection, payload.library_ids)
+            _ensure_library_ids_exist(connection, user_id, payload.library_ids)
             row = connection.execute(
                 """
                 INSERT INTO apps (
-                    name, description, agent_mode, opening_message, system_prompt, chat_provider,
+                    owner_user_id, name, description, agent_mode, opening_message, system_prompt, chat_provider,
                     chat_model, api_key, temperature, max_tokens, status,
                     retrieval_enabled, allow_note_chunks, top_k, require_citations,
                     fallback_to_general, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 RETURNING id
                 """,
                 (
+                    user_id,
                     payload.name.strip(),
                     payload.description.strip(),
                     payload.agent_mode.value,
@@ -802,7 +849,7 @@ def create_application(payload: ApplicationCreate) -> ApplicationDetail:
                 ),
             ).fetchone()
             _replace_app_libraries(connection, row["id"], payload.library_ids)
-            return _build_application_detail(connection, row["id"])
+            return _build_application_detail(connection, user_id, row["id"])
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -810,21 +857,16 @@ def create_application(payload: ApplicationCreate) -> ApplicationDetail:
         ) from exc
 
 
-def get_application(app_id: int) -> ApplicationDetail:
+def get_application(user_id: int, app_id: int) -> ApplicationDetail:
     with get_connection() as connection:
-        return _build_application_detail(connection, app_id)
+        return _build_application_detail(connection, user_id, app_id)
 
 
-def update_application(app_id: int, payload: ApplicationUpdate) -> ApplicationDetail:
+def update_application(user_id: int, app_id: int, payload: ApplicationUpdate) -> ApplicationDetail:
     with get_connection() as connection:
-        existing = connection.execute(
-            "SELECT id, api_key FROM apps WHERE id = ?",
-            (app_id,),
-        ).fetchone()
-        if existing is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
+        existing = _get_owned_app_row(connection, user_id, app_id)
 
-        _ensure_library_ids_exist(connection, payload.library_ids)
+        _ensure_library_ids_exist(connection, user_id, payload.library_ids)
 
         api_key_value = existing["api_key"]
         if payload.clear_api_key:
@@ -877,7 +919,7 @@ def update_application(app_id: int, payload: ApplicationUpdate) -> ApplicationDe
                 ),
             )
             _replace_app_libraries(connection, app_id, payload.library_ids)
-            return _build_application_detail(connection, app_id)
+            return _build_application_detail(connection, user_id, app_id)
         except sqlite3.IntegrityError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -885,23 +927,31 @@ def update_application(app_id: int, payload: ApplicationUpdate) -> ApplicationDe
             ) from exc
 
 
-def update_application_status(app_id: int, payload: ApplicationStatusUpdate) -> ApplicationDetail:
+def update_application_status(
+    user_id: int,
+    app_id: int,
+    payload: ApplicationStatusUpdate,
+) -> ApplicationDetail:
     with get_connection() as connection:
         row = connection.execute(
             """
             UPDATE apps
             SET status = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
+            WHERE id = ? AND owner_user_id = ?
             RETURNING id
             """,
-            (payload.status.value, app_id),
+            (payload.status.value, app_id, user_id),
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
-        return _build_application_detail(connection, app_id)
+        return _build_application_detail(connection, user_id, app_id)
 
 
-def duplicate_application(app_id: int, payload: ApplicationDuplicateCreate) -> ApplicationDetail:
+def duplicate_application(
+    user_id: int,
+    app_id: int,
+    payload: ApplicationDuplicateCreate,
+) -> ApplicationDetail:
     with get_connection() as connection:
         row = connection.execute(
             """
@@ -922,9 +972,9 @@ def duplicate_application(app_id: int, payload: ApplicationDuplicateCreate) -> A
                 require_citations,
                 fallback_to_general
             FROM apps
-            WHERE id = ?
+            WHERE id = ? AND owner_user_id = ?
             """,
-            (app_id,),
+            (app_id, user_id),
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
@@ -939,15 +989,16 @@ def duplicate_application(app_id: int, payload: ApplicationDuplicateCreate) -> A
             inserted = connection.execute(
                 """
                 INSERT INTO apps (
-                    name, description, agent_mode, opening_message, system_prompt, chat_provider,
+                    owner_user_id, name, description, agent_mode, opening_message, system_prompt, chat_provider,
                     chat_model, api_key, temperature, max_tokens, status,
                     retrieval_enabled, allow_note_chunks, top_k, require_citations,
                     fallback_to_general, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 RETURNING id
                 """,
                 (
+                    user_id,
                     payload.name.strip(),
                     row["description"],
                     row["agent_mode"],
@@ -973,22 +1024,25 @@ def duplicate_application(app_id: int, payload: ApplicationDuplicateCreate) -> A
             ) from exc
 
         _replace_app_libraries(connection, inserted["id"], library_ids)
-        return _build_application_detail(connection, inserted["id"])
+        return _build_application_detail(connection, user_id, inserted["id"])
 
 
-def delete_application(app_id: int) -> None:
+def delete_application(user_id: int, app_id: int) -> None:
     with get_connection() as connection:
         row = connection.execute(
-            "DELETE FROM apps WHERE id = ? RETURNING id",
-            (app_id,),
+            "DELETE FROM apps WHERE id = ? AND owner_user_id = ? RETURNING id",
+            (app_id, user_id),
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
 
 
-def list_conversations(app_id: int) -> list[ConversationSummary]:
+def list_conversations(user_id: int, app_id: int) -> list[ConversationSummary]:
     with get_connection() as connection:
-        app_exists = connection.execute("SELECT 1 FROM apps WHERE id = ?", (app_id,)).fetchone()
+        app_exists = connection.execute(
+            "SELECT 1 FROM apps WHERE id = ? AND owner_user_id = ?",
+            (app_id, user_id),
+        ).fetchone()
         if app_exists is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
 
@@ -1016,7 +1070,7 @@ def list_conversations(app_id: int) -> list[ConversationSummary]:
     return [ConversationSummary(**dict(row)) for row in rows]
 
 
-def create_conversation(app_id: int, payload: ConversationCreate) -> ConversationDetail:
+def create_conversation(user_id: int, app_id: int, payload: ConversationCreate) -> ConversationDetail:
     with get_connection() as connection:
         app_row = connection.execute(
             """
@@ -1036,9 +1090,9 @@ def create_conversation(app_id: int, payload: ConversationCreate) -> Conversatio
                 require_citations,
                 fallback_to_general
             FROM apps
-            WHERE id = ?
+            WHERE id = ? AND owner_user_id = ?
             """,
-            (app_id,),
+            (app_id, user_id),
         ).fetchone()
         if app_row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found.")
@@ -1099,16 +1153,17 @@ def create_conversation(app_id: int, payload: ConversationCreate) -> Conversatio
                 (conversation_row["id"], MessageRole.user.value, payload.initial_user_message.strip()),
             )
 
-        return _build_conversation_detail(connection, conversation_row["id"])
+        return _build_conversation_detail(connection, user_id, conversation_row["id"])
 
 
-def get_conversation(conversation_id: int) -> ConversationDetail:
+def get_conversation(user_id: int, conversation_id: int) -> ConversationDetail:
     with get_connection() as connection:
-        return _build_conversation_detail(connection, conversation_id)
+        return _build_conversation_detail(connection, user_id, conversation_id)
 
 
-def update_conversation(conversation_id: int, payload: ConversationUpdate) -> ConversationDetail:
+def update_conversation(user_id: int, conversation_id: int, payload: ConversationUpdate) -> ConversationDetail:
     with get_connection() as connection:
+        _get_owned_conversation_row(connection, user_id, conversation_id)
         row = connection.execute(
             """
             UPDATE conversations
@@ -1121,11 +1176,12 @@ def update_conversation(conversation_id: int, payload: ConversationUpdate) -> Co
         if row is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
 
-    return get_conversation(conversation_id)
+    return get_conversation(user_id, conversation_id)
 
 
-def delete_conversation(conversation_id: int) -> None:
+def delete_conversation(user_id: int, conversation_id: int) -> None:
     with get_connection() as connection:
+        _get_owned_conversation_row(connection, user_id, conversation_id)
         row = connection.execute(
             "DELETE FROM conversations WHERE id = ? RETURNING id",
             (conversation_id,),
@@ -1134,14 +1190,9 @@ def delete_conversation(conversation_id: int) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
 
 
-def append_message(conversation_id: int, payload: MessageCreate) -> MessageRecord:
+def append_message(user_id: int, conversation_id: int, payload: MessageCreate) -> MessageRecord:
     with get_connection() as connection:
-        conversation_exists = connection.execute(
-            "SELECT id FROM conversations WHERE id = ?",
-            (conversation_id,),
-        ).fetchone()
-        if conversation_exists is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
+        _get_owned_conversation_row(connection, user_id, conversation_id)
 
         row = connection.execute(
             """
@@ -1159,9 +1210,9 @@ def append_message(conversation_id: int, payload: MessageCreate) -> MessageRecor
     return MessageRecord(**dict(row))
 
 
-def reply_in_conversation(conversation_id: int, payload: ChatReplyCreate) -> ChatReplyResult:
+def reply_in_conversation(user_id: int, conversation_id: int, payload: ChatReplyCreate) -> ChatReplyResult:
     with get_connection() as connection:
-        runtime = _get_conversation_runtime(connection, conversation_id)
+        runtime = _get_conversation_runtime(connection, user_id, conversation_id)
         llm_messages: list[dict[str, str]] = []
 
         citations: list[CitationChunk] = []
@@ -1273,9 +1324,9 @@ def reply_in_conversation(conversation_id: int, payload: ChatReplyCreate) -> Cha
     )
 
 
-def regenerate_last_reply(conversation_id: int) -> ChatReplyRegenerateResult:
+def regenerate_last_reply(user_id: int, conversation_id: int) -> ChatReplyRegenerateResult:
     with get_connection() as connection:
-        runtime = _get_conversation_runtime(connection, conversation_id)
+        runtime = _get_conversation_runtime(connection, user_id, conversation_id)
 
         last_user_row = connection.execute(
             """

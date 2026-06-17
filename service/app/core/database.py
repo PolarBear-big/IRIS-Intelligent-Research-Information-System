@@ -29,12 +29,31 @@ def init_db() -> None:
     with get_connection() as connection:
         connection.executescript(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                token TEXT NOT NULL UNIQUE,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS libraries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id INTEGER,
                 name TEXT NOT NULL UNIQUE,
                 description TEXT NOT NULL DEFAULT '',
+                is_public INTEGER NOT NULL DEFAULT 0,
                 index_model TEXT NOT NULL DEFAULT 'bge-m3',
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS documents (
@@ -77,6 +96,7 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS apps (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id INTEGER,
                 name TEXT NOT NULL UNIQUE,
                 description TEXT NOT NULL DEFAULT '',
                 agent_mode TEXT NOT NULL DEFAULT 'general',
@@ -94,7 +114,8 @@ def init_db() -> None:
                 require_citations INTEGER NOT NULL DEFAULT 1,
                 fallback_to_general INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS app_libraries (
@@ -194,6 +215,10 @@ def init_db() -> None:
             row["name"]
             for row in connection.execute("PRAGMA table_info(libraries)").fetchall()
         }
+        if "owner_user_id" not in library_columns:
+            connection.execute("ALTER TABLE libraries ADD COLUMN owner_user_id INTEGER")
+        if "is_public" not in library_columns:
+            connection.execute("ALTER TABLE libraries ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0")
         if "index_model" not in library_columns:
             connection.execute(
                 "ALTER TABLE libraries ADD COLUMN index_model TEXT NOT NULL DEFAULT 'bge-m3'"
@@ -208,6 +233,8 @@ def init_db() -> None:
             row["name"]
             for row in connection.execute("PRAGMA table_info(apps)").fetchall()
         }
+        if app_columns and "owner_user_id" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN owner_user_id INTEGER")
         if app_columns and "opening_message" not in app_columns:
             connection.execute("ALTER TABLE apps ADD COLUMN opening_message TEXT NOT NULL DEFAULT ''")
         if app_columns and "agent_mode" not in app_columns:

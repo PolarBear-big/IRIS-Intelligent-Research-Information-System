@@ -60,12 +60,14 @@ class LibraryCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     index_model: str = Field(default="bge-m3", max_length=120)
+    is_public: bool = False
 
 
 class LibraryUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     index_model: str = Field(default="bge-m3", max_length=120)
+    is_public: bool = False
 
 
 class LibrarySummary(BaseModel):
@@ -73,6 +75,7 @@ class LibrarySummary(BaseModel):
     name: str
     description: str
     index_model: str
+    is_public: bool = False
     created_at: str
     document_count: int = 0
     chunk_count: int = 0
