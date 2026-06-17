@@ -1,73 +1,391 @@
-# IRIS:Intelligent-Research-Information-System
-鸢尾花，一个可信的科研助手。
+# IRIS: Intelligent Research Information System
 
-## 项目报告书
+鸢尾花，一个面向科研场景的可信知识助手。
 
-### 项目定位
-本项目面向高校学生、课程设计团队、毕业设计团队以及科研初学者，围绕“读文献、管文献、用文献”三个核心需求，构建一个轻量化、强交互、重展示的智能文献辅助平台。
+IRIS 以“知识库 + 应用 + 对话 + 图谱”为核心，围绕科研阅读、文献整理、知识沉淀、研究方向探索四条主线构建。项目强调两件事：
 
-平台突破了传统 RAG 平台“填鸭式”导入的局限，独创“原文/笔记双轨标签机制”，确保学术回答严谨可信；同时利用“去隐私公共知识图谱”解决科研小白的选题冷启动痛点。
+- 回答必须尽量有依据，尽量可追溯
+- 用户必须能够直接干预知识，而不是只能被动接受回答
 
-### 项目目标
-1. 高可信的学术答辩级阅读：实现本地多格式文献的一键解析与标签化隔离，让大模型的每一次回答都具备精准到页码的引用证据链；
-2. 可交互的动态认知干预：提供“对话即调试”的交互界面，用户可直接干预、修正底层 Chunk 数据，杜绝学术大模型的幻觉；
-3. 零门槛的科研选题加速：针对研0与本科生，通过可视化领域知识网络打破信息茧房，提供跨学科选题建议与一键式基础文献包克隆；
+## 项目简介
 
-### 核心功能
+IRIS 适合以下两类用户：
 
-1. 应用编排能力：
-    - Agent 模式规划：支撑流程 A 中不同科研任务（速读、写综述、改格式）的 Prompt 切换。
-    - 引用回溯与动态干预：允许用户在对话框中直接修改/删除错误的 Chunk，即时修正 RAG 认知。
-    - 调用链路日志
-2. 标签化知识库
-    - 双轨制标签：严格区分并物理隔离 #Source（高信度原文）与 #Note（低信度个人理解）。
-    - chunk 记录修改和删除
-    - 多格式导入：支持 PDF 提取、MD 导入、手动录入。
-    - 多库混用：支持在创建应用时，多选、混用不同的个人知识库或公共克隆库。
-4. 轻量化检索
-5. 可视化能力：
-    - 领域科研图表：将去隐私的 #Source 资产转为可视化图表。
+- 已经积累了一批论文、笔记和专题资料，希望构建个人科研知识库的进阶用户
+- 还没有文献积累，希望借助公共知识图谱寻找方向、克隆基础文献包的科研初学者
 
-### 用户使用流程（重点关注这个，其他章节都是对该部分的概括）
-为了支撑平台的实用性与展示度，我们将用户流分为两条清晰的链路：
-1. 进阶科研者：用户已有一定的科研基础，积累了一定量的本领域的文献
-    1) 灵活建库与多库复用：用户根据不同课题创建多个知识库，支持批量拖入本地 PDF/MD。
-    2) 标签化切片导入：系统对文献进行 Chunk 拆分，并赋予标签：
-        - Source（论文片段）：系统解析出的纯文本，代表经过同行评议的高可信度资产。
-        - Note（用户笔记）：用户手动输入的见解。
-        - 其他（后续可能会随着功能的添加扩展）
-    3) 应用创建：用户创建特定的 Agent 关联选择知识库（一个或多个）进行科研任务：现有文献的总结（撰写开题报告、撰写论文的研究背景和相关工作等）或者基于领域知识库辅助阅读新论文，理解创新点（如果是这种情况，则最后可以总结，然后询问用户是否需要将总结内容补充至知识库）。这里我们可以给知识库chunk赋予标签，比如用户自己的理解或者论文的原文（因为相对来说论文原文经过了领域审稿人的校验更加具有认可性，而用户的个人理解就相对来说没有那么可信）
-    4) 应用调试：Agent 生成回答，并高亮标注引用来源。用户点击引用标签，可直接下钻查看对应的 Chunk 内容。
-        - 如果发现大模型对某段 #Note 理解有误，或者 #Source 的 Chunk 割裂了上下文，用户可当场在对话界面对该 Chunk 进行修改或删除，即时修正模型的检索认知。
-    5) 成果生成与知识反哺（可选）：Agent 辅助用户生成了满意的创新点总结或研究背景段落。在对话结束前，Agent 主动触发询问：“检测到本次对话生成了关于‘多模态融合’的深度总结，是否将其作为 #Note 标签反哺存入您的知识库？” 用户确认后，知识库实现滚雪球式自我进化。
-2. 科研小白：无文献积累，面临着科研破冰处境
-    1) 可视化感知：用户面临“冷启动”困境，不知道读什么、怎么选。平台将已有用户共享的、去隐私化的公共知识库中高频出现的 #Source 标签和关键词进行聚合，生成领域宏观科研全景图谱。
-    2) 灵感捕捉：系统通过可视化图谱，直观展示不同科研领域及其交汇点。系统基于高可信度的原文 Chunk 关联度，为用户推荐 3-5 个最具可行性研究方向。
-    3) 一键克隆：用户锁定了感兴趣的交叉选题后，可“一键克隆”该图谱分支下沉淀的核心经典文献包到自己的个人知识库中，进行论文速读。
+当前版本已经实现：
 
-## 项目实现
+- 多知识库管理与向量化检索
+- 基于应用的对话编排
+- 对话引用回溯与 Chunk 级修正
+- 公共知识图谱可视化
+- 研究方向推荐与文献包克隆
 
-### 技术栈
+## 核心功能
 
-|技术维度|技术选型|适配功能|
-|-------|-------|-------|
-|前端|React + TypeScript + Ant Design Pro + ECharts/D3.js|可视化管理、应用编排|
-|后端|FastAPI(Python)|接口服务、逻辑处理、对接不同LLM API|
-|数据处理|LangChain/LangGraph|chunk 拆分、向量化，RAG检索|
-|向量存储|Redis+SQLite+Chroma/FAISS|向量数据存储与相似度检索|
+### 1. 知识库
 
-目录结构
+- 创建、编辑、删除知识库
+- 支持为知识库配置索引模型
+- 支持 `Source` / `Note` 双标签文档体系
+- 支持以下导入方式：
+  - 本地文件导入：`PDF / TXT / MD`
+  - 自定义文本导入：手动输入文本并写入 `Note`
+- 支持文档启用/停用
+- 支持文档删除
+- 支持文档展开查看 Chunk
+- 支持 Chunk 级编辑与删除
+
+### 2. 文档处理与检索
+
+- PDF 解析基于 `unstructured`
+- 文本切分支持三种策略：
+  - 固定大小分块
+  - 递归分块
+  - 语义分块
+- 每个知识库独立构建向量索引
+- 向量检索基于本地 FAISS
+- 当前内置 embedding 模型：
+  - `bge-m3`
+
+### 3. 应用
+
+- 创建、编辑、复制、删除应用
+- 可配置：
+  - 应用名称与描述
+  - 开场白
+  - 系统提示词
+  - 聊天模型提供商
+  - 聊天模型
+  - API Key
+  - Temperature / Max Tokens / Top K
+  - 是否启用检索
+  - 是否允许检索 Note
+  - 是否要求引用
+  - 是否允许无命中时泛化回答
+  - 关联知识库
+- 当前支持的聊天模型提供商：
+  - OpenAI
+  - DeepSeek
+- 支持模型连接测试
+
+### 4. Agent 模式
+
+应用支持多种 Agent 模式，用于不同科研任务场景：
+
+- `general`：通用科研助手
+- `paper_reading`：速读论文
+- `literature_review`：撰写综述
+- `format_rewrite`：格式改写
+
+每种模式都包含：
+
+- 推荐开场白
+- 推荐系统提示词
+- 推荐检索策略
+- 结构化输出模板
+
+### 5. 对话
+
+- 从应用创建会话并进入聊天页
+- 用户消息即时入列显示
+- 回答支持 Markdown 渲染
+- 支持数学公式渲染
+- 支持引用序号点击查看 Chunk 内容
+- 支持从引用跳转到知识库文档
+- 支持直接编辑 / 删除引用对应 Chunk
+- 支持基于修正后的 Chunk 重新生成上一条回答
+- 支持查看调用链路日志
+- 支持将优质回答建议沉淀为 `Note`
+
+### 6. 公共知识图谱
+
+- 基于公开 `Source` 文档的关键词共现构建图谱
+- 展示主题节点与主题关系
+- 提供：
+  - 图谱概览指标
+  - 主题分布
+  - 知识库贡献
+  - 推荐研究方向
+- 支持查看主题下的核心文献包
+- 支持勾选文献并克隆到个人知识库
+- 支持重复文献处理策略：
+  - 跳过重复
+  - 保留副本
+
+## 典型使用流程
+
+### 路径 A：已有文献积累的用户
+
+1. 创建多个知识库，按专题组织论文与笔记
+2. 导入 PDF、TXT、MD，或手动录入自定义文本
+3. 为知识库选择 embedding 模型并建立向量索引
+4. 创建一个应用，绑定一个或多个知识库
+5. 通过 Agent 模式设定用途，例如：
+   - 速读论文
+   - 撰写综述
+   - 格式改写
+6. 在聊天中发起提问，结合知识库完成回答
+7. 如果引用内容不准确，可以直接编辑或删除 Chunk
+8. 重新生成回答，并将有效结论沉淀为 `Note`
+
+### 路径 B：科研初学者
+
+1. 进入公共知识图谱页面
+2. 浏览主题分布与推荐研究方向
+3. 选择一个感兴趣的主题
+4. 查看主题下的核心文献包
+5. 选择目标知识库并执行克隆
+6. 回到个人知识库，继续进行论文阅读与对话分析
+
+## 技术栈
+
+### 前端
+
+- React 19
+- TypeScript
+- Vite
+- Ant Design 5
+- ECharts
+- React Markdown
+- KaTeX
+
+### 后端
+
+- FastAPI
+- Pydantic Settings
+- Uvicorn
+
+### 文档处理与向量检索
+
+- unstructured[pdf]
+- sentence-transformers
+- FAISS
+- NumPy
+- SQLite
+
+## 当前项目结构
+
+```text
+IRIS-Intelligent-Research-Information-System/
+├── README.md
+├── .env.example
+├── start.sh
+├── stop.sh
+├── logs.sh
+├── .tmp/
+├── service/
+│   ├── pyproject.toml
+│   └── app/
+│       ├── main.py
+│       ├── api/
+│       │   └── routes/
+│       │       ├── apps.py
+│       │       ├── health.py
+│       │       └── libraries.py
+│       ├── core/
+│       │   ├── config.py
+│       │   └── database.py
+│       ├── domain/
+│       │   ├── application.py
+│       │   └── knowledge_base.py
+│       └── services/
+│           ├── applications.py
+│           ├── chunking.py
+│           ├── document_ingest.py
+│           ├── embedding.py
+│           ├── knowledge_base.py
+│           └── vector_store.py
+└── website/
+    ├── package.json
+    └── src/
+        ├── App.tsx
+        ├── main.tsx
+        └── styles.css
 ```
-IRIS-Intelligent-Research-Information-System/  # 项目根目录
-├── README.md                 # 项目说明、启动方式、功能介绍
-├── .env.example              # 环境变量示例（大模型API、数据库、存储配置）
-├── install.sh                # 全局环境安装脚本（前端+后端依赖、数据库初始化）
-├── start.sh                  # 一键启动脚本（前端dev+后端dev，适配开发/测试环境）
-├── stop.sh                   # 一键停止脚本
-├── website/                 # 前端工程
-├── service/                  # 后端工程
-└── scripts/                  
+
+## 环境要求
+
+### 基础环境
+
+- Node.js 18+
+- npm
+- Python 3.11
+
+### 建议环境
+
+- 使用 Conda 管理 Python 环境
+- 如果使用 GPU 进行 embedding，建议自行安装匹配版本的 `torch`
+
+## 环境变量
+
+项目根目录提供了 `.env.example`，可按需复制为 `.env` 使用。
+
+主要变量如下：
+
+```env
+# Frontend
+VITE_API_BASE_URL=
+
+# Backend
+APP_NAME=IRIS Service
+APP_ENV=development
+APP_HOST=0.0.0.0
+APP_PORT=8000
+APP_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+
+# Storage
+SQLITE_PATH=./data/iris.db
+VECTOR_INDEX_ROOT=./data/vector_indexes
+EMBEDDING_MODEL_ROOT=./models/embeddings
+EMBEDDING_DEVICE=auto
 ```
 
-## 快速开始
-TODO
+说明：
+
+- `SQLITE_PATH`：SQLite 数据库文件路径
+- `VECTOR_INDEX_ROOT`：FAISS 索引存储目录
+- `EMBEDDING_MODEL_ROOT`：本地 embedding 模型根目录
+- `EMBEDDING_DEVICE`：可设为 `auto` / `cpu` / `cuda`
+
+## 模型准备
+
+当前后端内置支持：
+
+- `bge-m3`
+
+默认目录映射为：
+
+```text
+models/embeddings/BAAI__bge-m3
+```
+
+如果目录不存在，后端在进行 embedding 时会报错。
+
+## 安装依赖
+
+### 前端
+
+```bash
+cd website
+npm install
+```
+
+### 后端
+
+```bash
+cd service
+pip install -e .
+```
+
+如果你使用 Conda，例如：
+
+```bash
+conda activate IRIS311
+cd service
+pip install -e .
+```
+
+## 启动方式
+
+### 方式一：使用脚本启动
+
+在项目根目录执行：
+
+```bash
+./start.sh
+```
+
+如果希望同时跟随日志输出：
+
+```bash
+./start.sh --follow
+```
+
+停止服务：
+
+```bash
+./stop.sh
+```
+
+查看日志：
+
+```bash
+./logs.sh service
+./logs.sh website
+./logs.sh all
+```
+
+### 方式二：手动启动
+
+后端：
+
+```bash
+conda activate IRIS311
+cd service
+python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+前端：
+
+```bash
+cd website
+npm run dev -- --host 0.0.0.0
+```
+
+默认访问地址：
+
+- 前端：`http://127.0.0.1:5173`
+- 后端：`http://127.0.0.1:8000`
+
+## 路由说明
+
+### 页面路由
+
+- `/` 或 `/index`：首页
+- `/list/app`：应用列表
+- `/list/knowlege`：知识库列表
+- `/detail/knowlege?datasetId=ID`：知识库详情
+- `/detail/knowlege?datasetId=ID&label=source`：本地文件导入流程
+- `/detail/knowlege?datasetId=ID&label=note`：自定义文本导入流程
+- `/list/chat?appId=ID&conversationId=ID`：聊天页
+- `/graph/public`：公共知识图谱
+
+### 主要接口分组
+
+- `/api/libraries`：知识库、文档、Chunk、公共图谱
+- `/api/apps`：应用、会话、消息、调用链路
+
+## 当前实现边界
+
+以下能力当前已经具备，但仍有边界：
+
+- DOCX 上传入口已开放，但后端尚未真正接入 DOCX 解析
+- embedding 模型当前只内置 `bge-m3`
+- 向量索引当前为本地 FAISS 文件，不是分布式向量数据库
+- 公共知识图谱基于关键词共现构建，适合演示与启发，不等价于严格知识图谱
+
+## 开发说明
+
+如果你修改了前端：
+
+```bash
+cd website
+npm run build
+```
+
+如果你修改了后端：
+
+```bash
+python -m compileall service/app
+```
+
+## 后续可扩展方向
+
+- 增加更多 embedding 模型
+- 接入真正的 DOCX / PPTX / HTML 解析
+- 增加文档重建索引流程
+- 增加更细粒度的权限与共享机制
+- 增加对话结果反哺知识库的自动化策略
+- 增加更完整的 Agent 工作流编排
