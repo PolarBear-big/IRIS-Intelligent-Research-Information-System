@@ -79,6 +79,7 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
                 description TEXT NOT NULL DEFAULT '',
+                agent_mode TEXT NOT NULL DEFAULT 'general',
                 opening_message TEXT NOT NULL DEFAULT '',
                 system_prompt TEXT NOT NULL DEFAULT '',
                 chat_provider TEXT NOT NULL DEFAULT 'openai',
@@ -109,6 +110,7 @@ def init_db() -> None:
                 app_id INTEGER NOT NULL,
                 title TEXT NOT NULL,
                 app_name_snapshot TEXT NOT NULL,
+                agent_mode_snapshot TEXT NOT NULL DEFAULT 'general',
                 opening_message_snapshot TEXT NOT NULL DEFAULT '',
                 system_prompt_snapshot TEXT NOT NULL DEFAULT '',
                 chat_provider TEXT NOT NULL,
@@ -140,6 +142,33 @@ def init_db() -> None:
                 content TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_traces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL,
+                assistant_message_id INTEGER NOT NULL UNIQUE,
+                user_message_id INTEGER,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                temperature REAL NOT NULL,
+                max_tokens INTEGER NOT NULL,
+                retrieval_enabled INTEGER NOT NULL DEFAULT 1,
+                allow_note_chunks INTEGER NOT NULL DEFAULT 0,
+                top_k INTEGER NOT NULL DEFAULT 6,
+                require_citations INTEGER NOT NULL DEFAULT 1,
+                fallback_to_general INTEGER NOT NULL DEFAULT 0,
+                fallback_used INTEGER NOT NULL DEFAULT 0,
+                response_time_ms INTEGER NOT NULL DEFAULT 0,
+                user_input TEXT NOT NULL DEFAULT '',
+                system_prompt_snapshot TEXT NOT NULL DEFAULT '',
+                llm_messages_json TEXT NOT NULL DEFAULT '[]',
+                libraries_json TEXT NOT NULL DEFAULT '[]',
+                citations_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+                FOREIGN KEY (assistant_message_id) REFERENCES messages(id) ON DELETE CASCADE,
+                FOREIGN KEY (user_message_id) REFERENCES messages(id) ON DELETE SET NULL
             );
             """
         )
@@ -181,6 +210,8 @@ def init_db() -> None:
         }
         if app_columns and "opening_message" not in app_columns:
             connection.execute("ALTER TABLE apps ADD COLUMN opening_message TEXT NOT NULL DEFAULT ''")
+        if app_columns and "agent_mode" not in app_columns:
+            connection.execute("ALTER TABLE apps ADD COLUMN agent_mode TEXT NOT NULL DEFAULT 'general'")
         if app_columns and "system_prompt" not in app_columns:
             connection.execute("ALTER TABLE apps ADD COLUMN system_prompt TEXT NOT NULL DEFAULT ''")
         if app_columns and "chat_provider" not in app_columns:
@@ -213,6 +244,10 @@ def init_db() -> None:
             row["name"]
             for row in connection.execute("PRAGMA table_info(conversations)").fetchall()
         }
+        if conversation_columns and "agent_mode_snapshot" not in conversation_columns:
+            connection.execute(
+                "ALTER TABLE conversations ADD COLUMN agent_mode_snapshot TEXT NOT NULL DEFAULT 'general'"
+            )
         if conversation_columns and "temperature" not in conversation_columns:
             connection.execute(
                 "ALTER TABLE conversations ADD COLUMN temperature REAL NOT NULL DEFAULT 0.2"

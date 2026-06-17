@@ -2,11 +2,9 @@
 > iris-website@0.1.0 dev
 > vite --host 0.0.0.0
 
-22:21:28 [vite] (client) Re-optimizing dependencies because lockfile has changed
 
-  VITE v7.3.5  ready in 214 ms
+  VITE v7.3.5  ready in 189 ms
 
   ➜  Local:   http://localhost:5173/
   ➜  Network: http://10.123.30.64:5173/
-22:28:06 [vite] (client) hmr update /src/App.tsx
 Killed

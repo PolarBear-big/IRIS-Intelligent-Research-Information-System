@@ -8,6 +8,7 @@ import {
   FilePdfOutlined,
   FileTextOutlined,
   FileWordOutlined,
+  GlobalOutlined,
   MessageOutlined,
   MoreOutlined,
   PlusOutlined,
@@ -19,6 +20,7 @@ import {
   App as AntdApp,
   Button,
   Card,
+  Checkbox,
   Dropdown,
   Empty,
   Form,
@@ -37,6 +39,7 @@ import {
   Tooltip,
   Typography,
   Progress,
+  Radio,
 } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -44,13 +47,14 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import * as echarts from "echarts";
 
 const { Header, Content, Sider } = Layout;
 const { Title, Paragraph, Text } = Typography;
 const { TextArea } = Input;
 
-type PagePath = "/" | "/index" | "/list/app" | "/list/knowlege" | "/detail/knowlege" | "/list/chat";
-type NavKey = "chat" | "apps" | "knowledge";
+type PagePath = "/" | "/index" | "/list/app" | "/list/knowlege" | "/detail/knowlege" | "/list/chat" | "/graph/public";
+type NavKey = "chat" | "apps" | "knowledge" | "graph";
 type SourceFormat = "manual" | "markdown" | "pdf";
 type ChunkLabel = "source" | "note";
 type DocumentStatus = "processing" | "completed" | "failed";
@@ -61,8 +65,15 @@ type RouteState =
   | { path: "/index" }
   | { path: "/list/app" }
   | { path: "/list/chat"; appId: number | null; conversationId: number | null }
+  | { path: "/graph/public" }
   | { path: "/list/knowlege" }
-  | { path: "/detail/knowlege"; datasetId: number | null; label: string | null };
+  | {
+      path: "/detail/knowlege";
+      datasetId: number | null;
+      label: string | null;
+      documentId: number | null;
+      highlightChunkId: number | null;
+    };
 
 type LibrarySummary = {
   id: number;
@@ -87,8 +98,116 @@ type DocumentSummary = {
   chunk_count: number;
 };
 
+type ChunkRecord = {
+  id: number;
+  chunk_index: number;
+  label: ChunkLabel;
+  page_number?: number | null;
+  content: string;
+  created_at: string;
+};
+
+type DocumentDetail = DocumentSummary & {
+  content: string;
+  chunks: ChunkRecord[];
+};
+
+type ChunkUpdatePayload = {
+  content: string;
+};
+
 type LibraryDetail = LibrarySummary & {
   documents: DocumentSummary[];
+};
+
+type GraphNode = {
+  id: string;
+  label: string;
+  weight: number;
+  document_count: number;
+  library_count: number;
+};
+
+type GraphEdge = {
+  source: string;
+  target: string;
+  weight: number;
+};
+
+type KnowledgeGraphSnapshot = {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+};
+
+type GraphTopicDocumentSummary = {
+  document_id: number;
+  library_id: number;
+  library_name: string;
+  title: string;
+  chunk_count: number;
+  matched_chunk_count: number;
+  created_at: string;
+  preview: string;
+  duplicate_in_target: boolean;
+};
+
+type GraphTopicDocumentPackage = {
+  topic_id: string;
+  topic_label: string;
+  document_count: number;
+  total_chunk_count: number;
+  duplicate_count: number;
+  documents: GraphTopicDocumentSummary[];
+};
+
+type GraphCloneStrategy = "skip" | "duplicate";
+
+type GraphTopicCloneResult = {
+  topic_id: string;
+  library_id: number;
+  cloned_document_count: number;
+  cloned_chunk_count: number;
+  skipped_document_count: number;
+  duplicate_document_count: number;
+};
+
+type GraphTopicClonePreview = {
+  topic_id: string;
+  library_id: number;
+  selected_document_count: number;
+  estimated_new_document_count: number;
+  estimated_new_chunk_count: number;
+  duplicate_document_count: number;
+  skipped_document_count: number;
+};
+
+type GraphResearchDirection = {
+  id: string;
+  title: string;
+  summary: string;
+  topic_ids: string[];
+  primary_topic_id: string;
+  supporting_document_count: number;
+  supporting_library_count: number;
+  recommended_reason: string;
+  package_document_count: number;
+};
+
+type GraphResearchDirectionList = {
+  items: GraphResearchDirection[];
+};
+
+type GraphMetricItem = {
+  label: string;
+  value: number;
+};
+
+type PublicGraphAnalytics = {
+  total_source_documents: number;
+  total_source_chunks: number;
+  active_library_count: number;
+  topic_distribution: GraphMetricItem[];
+  library_contributions: GraphMetricItem[];
 };
 
 type ApplicationStatus = "draft" | "enabled" | "disabled";
@@ -98,6 +217,7 @@ type ApplicationSummary = {
   name: string;
   description: string;
   status: ApplicationStatus;
+  agent_mode: string;
   chat_provider: string;
   chat_model: string;
   retrieval_enabled: boolean;
@@ -113,10 +233,32 @@ type ChatModelOption = {
   models: string[];
 };
 
+type AgentModeOption = {
+  key: string;
+  label: string;
+  description: string;
+  suggested_opening_message: string;
+  suggested_system_prompt: string;
+  suggested_retrieval_enabled: boolean;
+  suggested_top_k: number;
+  suggested_require_citations: boolean;
+};
+
+type AgentPromptTemplate = {
+  title: string;
+  prompt: string;
+};
+
+type AgentOutputStructure = {
+  title: string;
+  sections: string[];
+};
+
 type ConversationSummary = {
   id: number;
   app_id: number;
   title: string;
+  agent_mode: string;
   chat_provider: string;
   chat_model: string;
   message_count: number;
@@ -148,6 +290,7 @@ type CitationChunk = {
 
 type ConversationDetail = ConversationSummary & {
   app_name_snapshot: string;
+  agent_mode_snapshot: string;
   opening_message_snapshot: string;
   system_prompt_snapshot: string;
   temperature: number;
@@ -165,6 +308,45 @@ type ChatReplyResult = {
   user_message: MessageRecord;
   assistant_message: MessageRecord;
   citations: CitationChunk[];
+  trace_id?: number | null;
+};
+
+type ChatReplyRegenerateResult = {
+  assistant_message: MessageRecord;
+  citations: CitationChunk[];
+  trace_id?: number | null;
+};
+
+type ChatTraceLibrary = {
+  id: number;
+  name: string;
+  index_model: string;
+};
+
+type ChatTraceChunk = CitationChunk;
+
+type ChatTraceDetail = {
+  id: number;
+  conversation_id: number;
+  assistant_message_id: number;
+  user_message_id?: number | null;
+  provider: string;
+  model: string;
+  temperature: number;
+  max_tokens: number;
+  retrieval_enabled: boolean;
+  allow_note_chunks: boolean;
+  top_k: number;
+  require_citations: boolean;
+  fallback_to_general: boolean;
+  fallback_used: boolean;
+  response_time_ms: number;
+  user_input: string;
+  system_prompt_snapshot: string;
+  llm_messages: Array<{ role: string; content: string }>;
+  libraries: ChatTraceLibrary[];
+  citations: ChatTraceChunk[];
+  created_at: string;
 };
 
 type CreateLibraryValues = {
@@ -176,6 +358,7 @@ type CreateLibraryValues = {
 type CreateApplicationValues = {
   name: string;
   description: string;
+  agent_mode: string;
   opening_message: string;
   system_prompt: string;
   chat_provider: string;
@@ -191,6 +374,13 @@ type CreateApplicationValues = {
   fallback_to_general: boolean;
   library_ids: number[];
   clear_api_key?: boolean;
+};
+
+type NoteDraft = {
+  title: string;
+  content: string;
+  libraryId: number | null;
+  messageId: number;
 };
 
 type ModelConnectionTestResult = {
@@ -258,10 +448,52 @@ const DEFAULT_CHUNKING_OPTIONS: ChunkingOptions = {
   sentence_window_size: 6,
 };
 
+const AGENT_PROMPT_TEMPLATES: Record<string, AgentPromptTemplate[]> = {
+  general: [
+    { title: "总结重点", prompt: "请结合当前知识库，概括这个主题的核心问题、代表方法和关键结论，并给出引用依据。" },
+    { title: "解释概念", prompt: "请用适合科研初学者的方式解释这个概念，并说明它与相邻方向的关系。" },
+  ],
+  paper_reading: [
+    { title: "拆解创新点", prompt: "请从研究问题、核心方法、创新点、实验结论、局限性五个方面速读这篇论文，并给出引用依据。" },
+    { title: "辅助精读", prompt: "请帮助我理解这篇论文的技术路线，重点解释方法流程和最关键的实验结果。" },
+    { title: "答辩准备", prompt: "如果我要汇报这篇论文，请帮我整理成 5 个最值得讲的点，并说明每一点对应的证据。" },
+  ],
+  literature_review: [
+    { title: "按时间线综述", prompt: "请围绕这个主题按时间线梳理研究演进过程，并给出每个阶段的代表工作和引用。" },
+    { title: "按方法分类", prompt: "请按方法类别组织相关工作，对比不同流派的优缺点和适用场景，并给出引用。" },
+    { title: "挖掘研究空白", prompt: "请根据当前知识库总结这个方向仍未解决的问题，并给出可能的研究切入点和依据。" },
+  ],
+  format_rewrite: [
+    { title: "学术润色", prompt: "请将我接下来提供的内容改写成更规范、更简洁的学术表达，保持原意准确。" },
+    { title: "压缩摘要", prompt: "请将下面内容压缩成一段摘要，要求语言精炼、逻辑完整、适合论文摘要风格。" },
+    { title: "答辩表达", prompt: "请把下面这段内容改写成适合口头答辩陈述的表达，保持专业但更易讲述。" },
+  ],
+};
+
+const AGENT_OUTPUT_STRUCTURES: Record<string, AgentOutputStructure> = {
+  general: {
+    title: "通用回答结构",
+    sections: ["直接回答", "关键解释", "必要时补充依据"],
+  },
+  paper_reading: {
+    title: "速读论文输出结构",
+    sections: ["研究问题", "核心方法", "创新点", "实验结论", "局限性"],
+  },
+  literature_review: {
+    title: "综述输出结构",
+    sections: ["研究脉络", "代表工作", "方法差异", "当前空白", "可行切入点"],
+  },
+  format_rewrite: {
+    title: "改写输出结构",
+    sections: ["改写结果", "修改说明"],
+  },
+};
+
 const navItems: Array<{ key: NavKey; label: string; icon: ReactNode }> = [
   { key: "chat", label: "聊天", icon: <MessageOutlined /> },
   { key: "apps", label: "应用", icon: <AppstoreOutlined /> },
   { key: "knowledge", label: "知识库", icon: <BookOutlined /> },
+  { key: "graph", label: "图谱", icon: <GlobalOutlined /> },
 ];
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -300,16 +532,25 @@ function getRoute(): RouteState {
   }
   if (url.pathname === "/detail/knowlege") {
     const datasetIdParam = url.searchParams.get("datasetId");
+    const documentIdParam = url.searchParams.get("documentId");
+    const highlightChunkIdParam = url.searchParams.get("highlightChunkId");
     const datasetId = datasetIdParam ? Number(datasetIdParam) : NaN;
+    const documentId = documentIdParam ? Number(documentIdParam) : NaN;
+    const highlightChunkId = highlightChunkIdParam ? Number(highlightChunkIdParam) : NaN;
     const label = url.searchParams.get("label");
     return {
       path: "/detail/knowlege",
       datasetId: Number.isFinite(datasetId) ? datasetId : null,
       label,
+      documentId: Number.isFinite(documentId) ? documentId : null,
+      highlightChunkId: Number.isFinite(highlightChunkId) ? highlightChunkId : null,
     };
   }
   if (url.pathname === "/list/app") {
     return { path: "/list/app" };
+  }
+  if (url.pathname === "/graph/public") {
+    return { path: "/graph/public" };
   }
   if (url.pathname === "/list/knowlege") {
     return { path: "/list/knowlege" };
@@ -320,10 +561,26 @@ function getRoute(): RouteState {
   return { path: "/" };
 }
 
-function navigateTo(path: PagePath, datasetId?: number, label?: string | null) {
+function navigateTo(
+  path: PagePath,
+  datasetId?: number,
+  label?: string | null,
+  options?: { documentId?: number; highlightChunkId?: number },
+) {
   let url: string = path;
   if (path === "/detail/knowlege" && datasetId) {
-    url = `/detail/knowlege?datasetId=${datasetId}${label ? `&label=${label}` : ""}`;
+    const params = new URLSearchParams();
+    params.set("datasetId", String(datasetId));
+    if (label) {
+      params.set("label", label);
+    }
+    if (options?.documentId) {
+      params.set("documentId", String(options.documentId));
+    }
+    if (options?.highlightChunkId) {
+      params.set("highlightChunkId", String(options.highlightChunkId));
+    }
+    url = `/detail/knowlege?${params.toString()}`;
   }
   window.history.pushState({}, "", url);
   window.dispatchEvent(new PopStateEvent("popstate"));
@@ -335,9 +592,12 @@ function navigateToChat(appId: number, conversationId?: number) {
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
-function navKeyToRoute(key: NavKey): "/list/app" | "/list/knowlege" | "/list/chat" {
+function navKeyToRoute(key: NavKey): "/list/app" | "/list/knowlege" | "/list/chat" | "/graph/public" {
   if (key === "chat") {
     return "/list/chat";
+  }
+  if (key === "graph") {
+    return "/graph/public";
   }
   if (key === "knowledge") {
     return "/list/knowlege";
@@ -372,7 +632,14 @@ function normalizeAssistantMarkdown(content: string): string {
     .replace(/\[(\d+)\]/g, (_match: string, index: string) => `[[${index}]](cite:${index})`);
 }
 
-function renderAssistantMessageWithCitations(content: string, citations: CitationChunk[]) {
+function renderAssistantMessageWithCitations(
+  content: string,
+  citations: CitationChunk[],
+  options?: {
+    onEditCitation?: (citation: CitationChunk) => void;
+    onDeleteCitation?: (citation: CitationChunk) => void;
+  },
+) {
   const normalizedContent = normalizeAssistantMarkdown(content);
 
   return (
@@ -411,6 +678,35 @@ function renderAssistantMessageWithCitations(content: string, citations: Citatio
                     {citation.page_number ? ` / 第 ${citation.page_number} 页` : ""}
                   </Text>
                   <div className="citation-popover-body">{citation.content}</div>
+                  <div className="citation-popover-actions">
+                    <Button
+                      type="link"
+                      className="citation-jump-button"
+                      onClick={() =>
+                        navigateTo("/detail/knowlege", citation.library_id, null, {
+                          documentId: citation.document_id,
+                          highlightChunkId: citation.chunk_id,
+                        })
+                      }
+                    >
+                      跳转到知识库文档
+                    </Button>
+                    <Button
+                      type="link"
+                      className="citation-jump-button"
+                      onClick={() => options?.onEditCitation?.(citation)}
+                    >
+                      编辑 Chunk
+                    </Button>
+                    <Button
+                      type="link"
+                      danger
+                      className="citation-jump-button"
+                      onClick={() => options?.onDeleteCitation?.(citation)}
+                    >
+                      删除 Chunk
+                    </Button>
+                  </div>
                 </div>
               );
 
@@ -515,6 +811,9 @@ function LandingPage() {
           >
             立即开始
           </Button>
+          <Button size="large" className="hero-secondary-cta" onClick={() => navigateTo("/graph/public")}>
+            探索图谱
+          </Button>
         </section>
       </Content>
     </Layout>
@@ -618,13 +917,16 @@ function ApplicationCreateModal(props: {
   testingConnection: boolean;
   libraries: LibrarySummary[];
   modelOptions: ChatModelOption[];
+  agentModeOptions: AgentModeOption[];
   onCancel: () => void;
   onTestConnection: (values: CreateApplicationValues) => Promise<void>;
   onSubmit: (values: CreateApplicationValues) => Promise<void>;
 }) {
   const [form] = Form.useForm<CreateApplicationValues>();
   const provider = Form.useWatch("chat_provider", form) ?? "openai";
+  const agentMode = Form.useWatch("agent_mode", form) ?? "general";
   const activeProvider = props.modelOptions.find((item) => item.provider === provider) ?? props.modelOptions[0];
+  const activeAgentMode = props.agentModeOptions.find((item) => item.key === agentMode) ?? props.agentModeOptions[0];
 
   useEffect(() => {
     if (!props.open) {
@@ -635,6 +937,7 @@ function ApplicationCreateModal(props: {
       props.initialValues ?? {
         name: "",
         description: "",
+        agent_mode: "general",
         opening_message: "",
         system_prompt: "",
         chat_provider: "openai",
@@ -697,6 +1000,37 @@ function ApplicationCreateModal(props: {
             />
           </Form.Item>
         </div>
+
+        <Form.Item label="Agent 模式" name="agent_mode" rules={[{ required: true, message: "请选择 Agent 模式" }]}>
+          <Select
+            size="large"
+            options={props.agentModeOptions.map((item) => ({ value: item.key, label: item.label }))}
+          />
+        </Form.Item>
+
+        {activeAgentMode ? (
+          <div className="agent-mode-panel">
+            <div className="agent-mode-panel-head">
+              <Text strong>{activeAgentMode.label}</Text>
+              <Button
+                type="link"
+                className="assistant-message-action"
+                onClick={() => {
+                  form.setFieldsValue({
+                    opening_message: activeAgentMode.suggested_opening_message,
+                    system_prompt: activeAgentMode.suggested_system_prompt,
+                    retrieval_enabled: activeAgentMode.suggested_retrieval_enabled,
+                    top_k: activeAgentMode.suggested_top_k,
+                    require_citations: activeAgentMode.suggested_require_citations,
+                  });
+                }}
+              >
+                套用推荐配置
+              </Button>
+            </div>
+            <Paragraph className="agent-mode-panel-desc">{activeAgentMode.description}</Paragraph>
+          </div>
+        ) : null}
 
         <Form.Item label="应用描述" name="description">
           <Input size="large" placeholder="说明这个应用适合解决什么问题" />
@@ -814,6 +1148,7 @@ function ListPage(props: { activeNav: NavKey }) {
   const [appSubmitting, setAppSubmitting] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [modelOptions, setModelOptions] = useState<ChatModelOption[]>([]);
+  const [agentModeOptions, setAgentModeOptions] = useState<AgentModeOption[]>([]);
   const [libraries, setLibraries] = useState<LibrarySummary[]>([]);
   const [loadingLibraries, setLoadingLibraries] = useState(false);
   const [librariesError, setLibrariesError] = useState<string | null>(null);
@@ -838,8 +1173,12 @@ function ListPage(props: { activeNav: NavKey }) {
 
   async function loadAppOptions() {
     try {
-      const items = await apiRequest<ChatModelOption[]>("/api/apps/options/models");
+      const [items, modeItems] = await Promise.all([
+        apiRequest<ChatModelOption[]>("/api/apps/options/models"),
+        apiRequest<AgentModeOption[]>("/api/apps/options/agent-modes"),
+      ]);
       setModelOptions(items);
+      setAgentModeOptions(modeItems);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "加载模型配置失败");
     }
@@ -1004,6 +1343,7 @@ function ListPage(props: { activeNav: NavKey }) {
       setEditingApplicationValues({
         name: detail.name,
         description: detail.description,
+        agent_mode: detail.agent_mode,
         opening_message: detail.opening_message,
         system_prompt: detail.system_prompt,
         chat_provider: detail.chat_provider,
@@ -1105,7 +1445,7 @@ function ListPage(props: { activeNav: NavKey }) {
           <List
             className="apps-list"
             loading={loadingApplications}
-            grid={{ gutter: 18, xs: 1, md: 2, xl: 2 }}
+            grid={{ gutter: 18, xs: 1, md: 2, lg: 2, xl: 2, xxl: 2 }}
             dataSource={applications}
             renderItem={(item) => {
               const menuItems: MenuProps["items"] = [
@@ -1153,6 +1493,7 @@ function ListPage(props: { activeNav: NavKey }) {
                     </Paragraph>
 
                     <div className="app-card-metadata">
+                      <span className="stat-pill">{item.agent_mode}</span>
                       <span className="stat-pill">{item.chat_provider}</span>
                       <span className="stat-pill">{item.chat_model}</span>
                     </div>
@@ -1196,6 +1537,7 @@ function ListPage(props: { activeNav: NavKey }) {
           testingConnection={testingConnection}
           libraries={libraries}
           modelOptions={modelOptions}
+          agentModeOptions={agentModeOptions}
           onCancel={() => {
             setAppModalOpen(false);
             setEditingApplication(null);
@@ -1238,8 +1580,9 @@ function ListPage(props: { activeNav: NavKey }) {
           </div>
         ) : (
           <List
+            className="knowledge-list"
             loading={loadingLibraries}
-            grid={{ gutter: 18, xs: 1, md: 2, xl: 3 }}
+            grid={{ gutter: 18, xs: 1, md: 2, lg: 3, xl: 4, xxl: 4 }}
             dataSource={libraries}
             renderItem={(item) => {
               const menuItems: MenuProps["items"] = [
@@ -1345,7 +1688,12 @@ function ListPage(props: { activeNav: NavKey }) {
   );
 }
 
-function DetailPage(props: { datasetId: number | null; label: string | null }) {
+function DetailPage(props: {
+  datasetId: number | null;
+  label: string | null;
+  documentId: number | null;
+  highlightChunkId: number | null;
+}) {
   const { message } = AntdApp.useApp();
   const [library, setLibrary] = useState<LibraryDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1367,11 +1715,15 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
   const [chunkingError, setChunkingError] = useState<string | null>(null);
   const [chunkingOptions, setChunkingOptions] = useState<ChunkingOptions>(DEFAULT_CHUNKING_OPTIONS);
   const [sourceImportSubmitting, setSourceImportSubmitting] = useState(false);
+  const [expandedDocumentId, setExpandedDocumentId] = useState<number | null>(null);
+  const [documentChunks, setDocumentChunks] = useState<Record<number, DocumentDetail>>({});
+  const [loadingDocumentId, setLoadingDocumentId] = useState<number | null>(null);
   const [documentForm] = Form.useForm<CreateDocumentValues>();
   const markdownInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const localFileInputRef = useRef<HTMLInputElement>(null);
   const sourceFlowInputRef = useRef<HTMLInputElement>(null);
+  const documentTableRef = useRef<HTMLDivElement | null>(null);
 
   async function loadLibrary() {
     if (!props.datasetId) {
@@ -1441,6 +1793,39 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
   useEffect(() => {
     setPage(1);
   }, [query, props.datasetId]);
+
+  useEffect(() => {
+    if (!props.documentId || filteredDocuments.length === 0) {
+      return;
+    }
+    const targetIndex = filteredDocuments.findIndex((item) => item.id === props.documentId);
+    if (targetIndex === -1) {
+      return;
+    }
+    const targetPage = Math.floor(targetIndex / PAGE_SIZE) + 1;
+    if (targetPage !== page) {
+      setPage(targetPage);
+    }
+  }, [filteredDocuments, props.documentId, page]);
+
+  useEffect(() => {
+    if (!props.documentId) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const row = documentTableRef.current?.querySelector(".highlighted-document-row");
+      if (row instanceof HTMLElement) {
+        row.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [page, pagedDocuments, props.documentId]);
+
+  useEffect(() => {
+    if (props.documentId !== null) {
+      void handleToggleDocumentExpand(props.documentId, true);
+    }
+  }, [props.documentId]);
 
   useEffect(() => {
     const pendingFiles = sourceFiles.filter((item) => item.progress < 100);
@@ -1532,6 +1917,32 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
     }
   }
 
+  async function loadDocumentChunks(documentId: number) {
+    if (!library) {
+      return;
+    }
+    if (documentChunks[documentId]) {
+      return;
+    }
+    setLoadingDocumentId(documentId);
+    try {
+      const detail = await apiRequest<DocumentDetail>(`/api/libraries/${library.id}/documents/${documentId}`);
+      setDocumentChunks((current) => ({ ...current, [documentId]: detail }));
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "加载文档分块失败");
+    } finally {
+      setLoadingDocumentId(null);
+    }
+  }
+
+  async function handleToggleDocumentExpand(documentId: number, forceOpen = false) {
+    const nextExpanded = forceOpen ? documentId : expandedDocumentId === documentId ? null : documentId;
+    setExpandedDocumentId(nextExpanded);
+    if (nextExpanded !== null) {
+      await loadDocumentChunks(nextExpanded);
+    }
+  }
+
   async function handleCreateManualDocument(values: CreateDocumentValues) {
     if (!library) {
       return;
@@ -1549,12 +1960,25 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
       setDocumentModalOpen(false);
       documentForm.resetFields();
       await loadLibrary();
+      if (props.label === "note") {
+        navigateTo("/detail/knowlege", library.id);
+      }
     } catch (error) {
       message.error(error instanceof Error ? error.message : "创建文件失败");
     } finally {
       setDocumentSubmitting(false);
     }
   }
+
+  useEffect(() => {
+    if (props.label === "note") {
+      documentForm.setFieldsValue({
+        title: "",
+        content: "",
+        label: "note",
+      });
+    }
+  }, [documentForm, props.label]);
 
   async function handleMarkdownImport(file: File) {
     if (!library) {
@@ -2027,12 +2451,101 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
     );
   }
 
+  function renderCustomTextStep() {
+    return (
+      <section className="workspace-panel source-flow-panel">
+        <button
+          type="button"
+          className="exit-flow-button"
+          onClick={() => navigateTo("/detail/knowlege", library!.id)}
+        >
+          <span className="exit-flow-icon">
+            <ArrowLeftOutlined />
+          </span>
+          <span>退出</span>
+        </button>
+
+        <div className="chunking-section-head">
+          <Title level={4} className="chunking-section-title">
+            自定义文本
+          </Title>
+          <Text className="chunking-section-desc">
+            手动输入一段文本并作为 Note 写入当前知识库，适合沉淀总结、灵感和阶段性结论。
+          </Text>
+        </div>
+
+        <div className="confirm-upload-layout">
+          <div className="confirm-upload-card">
+            <Form
+              form={documentForm}
+              layout="vertical"
+              initialValues={{ title: "", content: "", label: "note" }}
+              onFinish={(values) => void handleCreateManualDocument(values)}
+            >
+              <Form.Item label="名称" name="title" rules={[{ required: true, message: "请输入名称" }]}>
+                <Input size="large" placeholder="例如：论文阅读总结 / 灵感记录" />
+              </Form.Item>
+              <Form.Item name="label" hidden>
+                <Input />
+              </Form.Item>
+              <Form.Item label="内容" name="content" rules={[{ required: true, message: "请输入内容" }]}>
+                <TextArea rows={16} placeholder="输入需要沉淀到知识库的文本内容" />
+              </Form.Item>
+              <div className="source-flow-footer source-flow-footer-between">
+                <Button size="large" onClick={() => navigateTo("/detail/knowlege", library!.id)}>
+                  取消
+                </Button>
+                <Button
+                  className="primary-cta source-next-button"
+                  type="primary"
+                  size="large"
+                  htmlType="submit"
+                  loading={documentSubmitting}
+                >
+                  确认创建
+                </Button>
+              </div>
+            </Form>
+          </div>
+
+          <aside className="chunking-side-card">
+            <Title level={5} className="chunking-side-title">
+              写入说明
+            </Title>
+            <div className="chunking-summary-list">
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">文档类型</Text>
+                <Text className="chunking-summary-value">Note</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">写入方式</Text>
+                <Text className="chunking-summary-value">手动文本录入</Text>
+              </div>
+              <div className="chunking-summary-item">
+                <Text className="chunking-summary-key">后续处理</Text>
+                <Text className="chunking-summary-value">自动切片并建立向量索引</Text>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+    );
+  }
+
   const columns = [
     {
       title: "名称",
       dataIndex: "title",
       key: "title",
-      render: (value: string) => <Text strong>{value}</Text>,
+      render: (value: string, item: DocumentSummary) => (
+        <button
+          type="button"
+          className="document-title-button"
+          onClick={() => void handleToggleDocumentExpand(item.id)}
+        >
+          <Text strong>{value}</Text>
+        </button>
+      ),
     },
     {
       title: "数据量",
@@ -2243,6 +2756,8 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
             ) : (
               sourceFlowStep === 1 ? renderChunkingStep() : renderConfirmStep()
             )
+          ) : props.label === "note" ? (
+            renderCustomTextStep()
           ) : (
             <div className="detail-grid">
               <section className="workspace-panel detail-main-panel">
@@ -2285,13 +2800,64 @@ function DetailPage(props: { datasetId: number | null; label: string | null }) {
                   </Space>
                 </div>
 
-                <Table
-                  rowKey="id"
-                  columns={columns}
-                  dataSource={pagedDocuments}
-                  pagination={false}
-                  className="file-table"
-                />
+                <div ref={documentTableRef}>
+                  <Table
+                    rowKey="id"
+                    columns={columns}
+                    dataSource={pagedDocuments}
+                    pagination={false}
+                    className="file-table"
+                    expandable={{
+                      expandedRowKeys: expandedDocumentId !== null ? [expandedDocumentId] : [],
+                      onExpand: (expanded, record) => {
+                        void handleToggleDocumentExpand(record.id, expanded);
+                      },
+                      expandedRowRender: (record: DocumentSummary) => {
+                        const detail = documentChunks[record.id];
+                        const isLoading = loadingDocumentId === record.id;
+                        if (isLoading) {
+                          return (
+                            <div className="document-chunk-loading">
+                              <Spin size="small" />
+                            </div>
+                          );
+                        }
+                        if (!detail || detail.chunks.length === 0) {
+                          return (
+                            <div className="document-chunk-empty">
+                              <Text type="secondary">当前文档还没有可展示的 chunks</Text>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="document-chunk-list">
+                            {detail.chunks.map((chunk) => (
+                              <div
+                                key={chunk.id}
+                                className={
+                                  props.highlightChunkId !== null && chunk.id === props.highlightChunkId
+                                    ? "document-chunk-card highlighted"
+                                    : "document-chunk-card"
+                                }
+                              >
+                                <div className="document-chunk-meta">
+                                  <Text className="document-chunk-index">Chunk {chunk.chunk_index + 1}</Text>
+                                  <Text type="secondary">
+                                    {chunk.page_number ? `第 ${chunk.page_number} 页` : "无页码"}
+                                  </Text>
+                                </div>
+                                <Paragraph className="document-chunk-content">{chunk.content}</Paragraph>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      },
+                    }}
+                    rowClassName={(record: DocumentSummary) =>
+                      props.documentId !== null && record.id === props.documentId ? "highlighted-document-row" : ""
+                    }
+                  />
+                </div>
 
                 {filteredDocuments.length > PAGE_SIZE ? (
                   <div className="pagination-wrap">
@@ -2544,6 +3110,18 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
   const [inputValue, setInputValue] = useState("");
   const [errorText, setErrorText] = useState<string | null>(null);
   const [messageCitations, setMessageCitations] = useState<Record<number, CitationChunk[]>>({});
+  const [editingCitation, setEditingCitation] = useState<CitationChunk | null>(null);
+  const [editingCitationContent, setEditingCitationContent] = useState("");
+  const [savingCitation, setSavingCitation] = useState(false);
+  const [needsReplyRegeneration, setNeedsReplyRegeneration] = useState(false);
+  const [regeneratingReply, setRegeneratingReply] = useState(false);
+  const [savingNoteMessage, setSavingNoteMessage] = useState<MessageRecord | null>(null);
+  const [noteTargetLibraryId, setNoteTargetLibraryId] = useState<number | null>(null);
+  const [noteSuggestionDraft, setNoteSuggestionDraft] = useState<NoteDraft | null>(null);
+  const [traceModalOpen, setTraceModalOpen] = useState(false);
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [activeTrace, setActiveTrace] = useState<ChatTraceDetail | null>(null);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
 
   const activeAppId =
     props.appId ??
@@ -2666,17 +3244,38 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
     if (!activeConversation || !inputValue.trim() || replying) {
       return;
     }
+    const pendingContent = inputValue.trim();
+    const optimisticUserMessage: MessageRecord = {
+      id: -Date.now(),
+      conversation_id: activeConversation.id,
+      role: "user",
+      content: pendingContent,
+      created_at: new Date().toISOString(),
+    };
+    setActiveConversation((current) =>
+      current
+        ? {
+            ...current,
+            messages: [...current.messages, optimisticUserMessage],
+          }
+        : current
+    );
+    setInputValue("");
     setReplying(true);
     try {
       const result = await apiRequest<ChatReplyResult>(`/api/apps/conversations/${activeConversation.id}/reply`, {
         method: "POST",
-        body: JSON.stringify({ content: inputValue.trim() }),
+        body: JSON.stringify({ content: pendingContent }),
       });
       setActiveConversation((current) =>
         current
           ? {
               ...current,
-              messages: [...current.messages, result.user_message, result.assistant_message],
+              messages: [
+                ...current.messages.filter((item) => item.id !== optimisticUserMessage.id),
+                result.user_message,
+                result.assistant_message,
+              ],
             }
           : current
       );
@@ -2686,18 +3285,205 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
           [result.assistant_message.id]: result.citations,
         }));
       }
-      setInputValue("");
       if (activeAppId) {
         await loadConversations(activeAppId);
       }
     } catch (error) {
+      setActiveConversation((current) =>
+        current
+          ? {
+              ...current,
+              messages: current.messages.filter((item) => item.id !== optimisticUserMessage.id),
+            }
+          : current
+      );
+      setInputValue((current) => (current ? `${pendingContent}\n${current}` : pendingContent));
       message.error(error instanceof Error ? error.message : "发送消息失败");
     } finally {
       setReplying(false);
     }
   }
 
+  useEffect(() => {
+    const container = messageListRef.current;
+    if (!container || !activeConversation) {
+      return;
+    }
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [activeConversation?.messages.length, props.conversationId]);
+
+  async function handleSaveCitationChunk() {
+    if (!editingCitation || !editingCitationContent.trim()) {
+      return;
+    }
+    setSavingCitation(true);
+    try {
+      await apiRequest<ChunkRecord>(
+        `/api/libraries/${editingCitation.library_id}/documents/${editingCitation.document_id}/chunks/${editingCitation.chunk_id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ content: editingCitationContent.trim() } satisfies ChunkUpdatePayload),
+        }
+      );
+      message.success("Chunk 已更新，下一轮对话将使用新内容");
+      setNeedsReplyRegeneration(true);
+      setEditingCitation(null);
+      setEditingCitationContent("");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "更新 chunk 失败");
+    } finally {
+      setSavingCitation(false);
+    }
+  }
+
+  async function handleDeleteCitationChunk(citation: CitationChunk) {
+    try {
+      await apiRequest<DocumentDetail>(
+        `/api/libraries/${citation.library_id}/documents/${citation.document_id}/chunks/${citation.chunk_id}`,
+        {
+          method: "DELETE",
+        }
+      );
+      setMessageCitations((current) =>
+        Object.fromEntries(
+          Object.entries(current).map(([messageId, items]) => [
+            messageId,
+            items.filter((item) => item.chunk_id !== citation.chunk_id),
+          ])
+        )
+      );
+      message.success("Chunk 已删除，下一轮对话将不再检索到该内容");
+      setNeedsReplyRegeneration(true);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "删除 chunk 失败");
+    }
+  }
+
+  async function handleRegenerateLastReply() {
+    if (!activeConversation) {
+      return;
+    }
+    setRegeneratingReply(true);
+    try {
+      const result = await apiRequest<ChatReplyRegenerateResult>(
+        `/api/apps/conversations/${activeConversation.id}/regenerate-last-reply`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        }
+      );
+
+      setActiveConversation((current) => {
+        if (!current) {
+          return current;
+        }
+        const nextMessages = [...current.messages];
+        const lastAssistantIndex = [...nextMessages]
+          .map((item, index) => ({ item, index }))
+          .reverse()
+          .find(({ item }) => item.role === "assistant")?.index;
+        if (lastAssistantIndex === undefined) {
+          nextMessages.push(result.assistant_message);
+        } else {
+          nextMessages[lastAssistantIndex] = result.assistant_message;
+        }
+        return {
+          ...current,
+          messages: nextMessages,
+        };
+      });
+      setMessageCitations((current) => ({
+        ...current,
+        [result.assistant_message.id]: result.citations,
+      }));
+      setNeedsReplyRegeneration(false);
+      message.success("已基于最新 chunk 重新生成回答");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "重新生成回答失败");
+    } finally {
+      setRegeneratingReply(false);
+    }
+  }
+
+  function shouldSuggestNoteSave(messageRecord: MessageRecord) {
+    if (!activeConversation || messageRecord.role !== "assistant") {
+      return false;
+    }
+    if (activeConversation.libraries.length === 0) {
+      return false;
+    }
+    const content = messageRecord.content.trim();
+    if (content.length < 220) {
+      return false;
+    }
+    const headingCount = (content.match(/^##\s/gm) ?? []).length;
+    const bulletCount = (content.match(/^\s*[-*]\s/gm) ?? []).length;
+    const keywordMatched = /(总结|综述|创新点|局限性|研究问题|可行切入点|实验结论|核心方法)/.test(content);
+    return headingCount >= 2 || bulletCount >= 4 || keywordMatched;
+  }
+
+  function openSuggestedNoteSave(messageRecord: MessageRecord) {
+    const libraries = activeConversation?.libraries ?? [];
+    setNoteSuggestionDraft({
+      title: `${activeConversation?.title ?? "会话"}-总结-${new Date().toLocaleString("zh-CN")}`,
+      content: messageRecord.content,
+      libraryId: noteTargetLibraryId ?? libraries[0]?.id ?? null,
+      messageId: messageRecord.id,
+    });
+  }
+
+  async function handleConfirmSuggestedNoteSave() {
+    if (!noteSuggestionDraft) {
+      return;
+    }
+    const messageRecord =
+      activeConversation?.messages.find((item) => item.id === noteSuggestionDraft.messageId) ?? null;
+    if (!messageRecord || !noteSuggestionDraft.libraryId) {
+      message.warning("缺少有效的保存目标");
+      return;
+    }
+
+    setSavingNoteMessage(messageRecord);
+    try {
+      await apiRequest(`/api/libraries/${noteSuggestionDraft.libraryId}/documents`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: noteSuggestionDraft.title,
+          content: noteSuggestionDraft.content,
+          label: "note",
+          source_format: "markdown",
+        }),
+      });
+      message.success("已将本轮总结保存到知识库 Note");
+      setNoteSuggestionDraft(null);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "保存总结到知识库失败");
+    } finally {
+      setSavingNoteMessage(null);
+    }
+  }
+
+  async function handleOpenTrace(messageId: number) {
+    setTraceLoading(true);
+    setTraceModalOpen(true);
+    try {
+      const detail = await apiRequest<ChatTraceDetail>(`/api/apps/messages/${messageId}/trace`);
+      setActiveTrace(detail);
+    } catch (error) {
+      setTraceModalOpen(false);
+      message.error(error instanceof Error ? error.message : "加载调用链路失败");
+    } finally {
+      setTraceLoading(false);
+    }
+  }
+
   const activeApp = applications.find((item) => item.id === activeAppId) ?? null;
+  const activeTemplates = AGENT_PROMPT_TEMPLATES[activeConversation?.agent_mode_snapshot ?? "general"] ?? AGENT_PROMPT_TEMPLATES.general;
+  const activeOutputStructure =
+    AGENT_OUTPUT_STRUCTURES[activeConversation?.agent_mode_snapshot ?? "general"] ?? AGENT_OUTPUT_STRUCTURES.general;
 
   return (
     <Layout className="workspace-shell">
@@ -2809,14 +3595,67 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
                       </Title>
                       <Text className="chat-thread-subtitle">
                         {activeConversation.app_name_snapshot}
+                        {` · 模式 ${activeConversation.agent_mode_snapshot}`}
                         {activeConversation.libraries.length > 0
                           ? ` · 已关联 ${activeConversation.libraries.length} 个知识库`
                           : " · 未关联知识库"}
                       </Text>
+                      <div className="chat-mode-template-strip">
+                        {activeTemplates.map((template) => (
+                          <button
+                            type="button"
+                            key={template.title}
+                            className="chat-mode-template-card"
+                            onClick={() => setInputValue(template.prompt)}
+                          >
+                            <span className="chat-mode-template-title">{template.title}</span>
+                            <span className="chat-mode-template-text">{template.prompt}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="chat-output-structure">
+                        <Text className="chat-output-structure-title">{activeOutputStructure.title}</Text>
+                        <div className="chat-output-structure-pills">
+                          {activeOutputStructure.sections.map((section) => (
+                            <span key={section} className="chat-output-pill">
+                              {section}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
                     </div>
+                    {activeConversation.libraries.length > 0 ? (
+                      <div className="chat-note-save-toolbar">
+                        <Text className="chat-note-save-label">回答保存到</Text>
+                        <Select
+                          size="middle"
+                          value={noteTargetLibraryId ?? activeConversation.libraries[0]?.id}
+                          onChange={setNoteTargetLibraryId}
+                          options={activeConversation.libraries.map((item) => ({
+                            value: item.id,
+                            label: item.name,
+                          }))}
+                        />
+                      </div>
+                    ) : null}
+                    {needsReplyRegeneration ? (
+                      <div className="chat-regenerate-banner">
+                        <Text className="chat-regenerate-text">
+                          检测到引用 chunk 已被修正，可基于当前问题重新生成上一条回答。
+                        </Text>
+                        <Button
+                          className="primary-cta"
+                          type="primary"
+                          loading={regeneratingReply}
+                          onClick={() => void handleRegenerateLastReply()}
+                        >
+                          重新生成回答
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
 
-                  <div className="chat-thread-messages">
+                  <div ref={messageListRef} className="chat-thread-messages">
                     {activeConversation.messages.map((item) => {
                       const citations = messageCitations[item.id] ?? [];
                       const isUser = item.role === "user";
@@ -2831,7 +3670,35 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
                               {isUser ? (
                                 <Paragraph className="chat-message-content">{item.content}</Paragraph>
                               ) : (
-                                renderAssistantMessageWithCitations(item.content, citations)
+                                <>
+                                  {renderAssistantMessageWithCitations(item.content, citations, {
+                                    onEditCitation: (citation) => {
+                                      setEditingCitation(citation);
+                                      setEditingCitationContent(citation.content);
+                                    },
+                                    onDeleteCitation: (citation) => {
+                                      void handleDeleteCitationChunk(citation);
+                                    },
+                                  })}
+                                  <div className="assistant-message-actions">
+                                    {shouldSuggestNoteSave(item) ? (
+                                      <Button
+                                        type="link"
+                                        className="assistant-message-action suggested-note-action"
+                                        onClick={() => openSuggestedNoteSave(item)}
+                                      >
+                                        建议沉淀为 Note
+                                      </Button>
+                                    ) : null}
+                                    <Button
+                                      type="link"
+                                      className="assistant-message-action"
+                                      onClick={() => void handleOpenTrace(item.id)}
+                                    >
+                                      查看过程
+                                    </Button>
+                                  </div>
+                                </>
                               )}
                             </div>
                           </div>
@@ -2861,7 +3728,7 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
                         className="primary-cta"
                         type="primary"
                         loading={replying}
-                        disabled={!inputValue.trim()}
+                        disabled={!inputValue.trim() || replying}
                         onClick={() => void handleSendMessage()}
                       >
                         发送
@@ -2874,6 +3741,789 @@ function ChatPage(props: { appId: number | null; conversationId: number | null }
           </div>
         </Content>
       </Layout>
+      <Modal
+        open={editingCitation !== null}
+        title="编辑 Chunk"
+        onCancel={() => {
+          setEditingCitation(null);
+          setEditingCitationContent("");
+        }}
+        onOk={() => void handleSaveCitationChunk()}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={savingCitation}
+        destroyOnHidden
+      >
+        <TextArea
+          rows={10}
+          value={editingCitationContent}
+          onChange={(event) => setEditingCitationContent(event.target.value)}
+        />
+      </Modal>
+      <Modal
+        open={traceModalOpen}
+        title="调用链路日志"
+        footer={null}
+        width={860}
+        onCancel={() => {
+          setTraceModalOpen(false);
+          setActiveTrace(null);
+        }}
+        destroyOnHidden
+      >
+        {traceLoading || !activeTrace ? (
+          <div className="detail-loading">
+            <Spin />
+          </div>
+        ) : (
+          <div className="trace-modal-content">
+            <div className="trace-stat-grid">
+              <div className="trace-stat-card">
+                <Text type="secondary">模型</Text>
+                <Title level={5}>{activeTrace.provider} / {activeTrace.model}</Title>
+              </div>
+              <div className="trace-stat-card">
+                <Text type="secondary">耗时</Text>
+                <Title level={5}>{activeTrace.response_time_ms} ms</Title>
+              </div>
+              <div className="trace-stat-card">
+                <Text type="secondary">检索结果</Text>
+                <Title level={5}>{activeTrace.citations.length} chunks</Title>
+              </div>
+              <div className="trace-stat-card">
+                <Text type="secondary">Fallback</Text>
+                <Title level={5}>{activeTrace.fallback_used ? "已触发" : "未触发"}</Title>
+              </div>
+            </div>
+
+            <div className="trace-section">
+              <Text className="trace-section-title">请求参数</Text>
+              <div className="trace-pill-row">
+                <span className="stat-pill">temperature {activeTrace.temperature}</span>
+                <span className="stat-pill">max_tokens {activeTrace.max_tokens}</span>
+                <span className="stat-pill">top_k {activeTrace.top_k}</span>
+                <span className="stat-pill">
+                  {activeTrace.retrieval_enabled ? "启用检索" : "未启用检索"}
+                </span>
+              </div>
+            </div>
+
+            <div className="trace-section">
+              <Text className="trace-section-title">关联知识库</Text>
+              <div className="trace-library-list">
+                {activeTrace.libraries.map((library) => (
+                  <div key={library.id} className="trace-library-card">
+                    <Text strong>{library.name}</Text>
+                    <Text type="secondary">{library.index_model}</Text>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="trace-section">
+              <Text className="trace-section-title">用户问题</Text>
+              <div className="trace-block">{activeTrace.user_input}</div>
+            </div>
+
+            <div className="trace-section">
+              <Text className="trace-section-title">命中 Chunk</Text>
+              <div className="trace-citation-list">
+                {activeTrace.citations.length === 0 ? (
+                  <Text type="secondary">本轮没有命中知识库 chunk。</Text>
+                ) : (
+                  activeTrace.citations.map((citation, index) => (
+                    <div key={`${citation.chunk_id}-${index}`} className="trace-citation-card">
+                      <div className="trace-citation-head">
+                        <Text strong>
+                          [{index + 1}] {citation.document_title}
+                        </Text>
+                        <Text type="secondary">
+                          {citation.library_name} · chunk {citation.chunk_index} · score {citation.score.toFixed(4)}
+                        </Text>
+                      </div>
+                      <div className="trace-block compact">{citation.content}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="trace-section">
+              <Text className="trace-section-title">实际发送给模型的上下文</Text>
+              <div className="trace-message-list">
+                {activeTrace.llm_messages.map((item, index) => (
+                  <div key={`${item.role}-${index}`} className="trace-message-card">
+                    <Text className="trace-message-role">{item.role}</Text>
+                    <div className="trace-block compact">{item.content}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+      <Modal
+        open={noteSuggestionDraft !== null}
+        title="将本轮结果反哺到知识库"
+        onCancel={() => setNoteSuggestionDraft(null)}
+        onOk={() => void handleConfirmSuggestedNoteSave()}
+        okText="确认保存"
+        cancelText="取消"
+        confirmLoading={savingNoteMessage !== null}
+        destroyOnHidden
+      >
+        {noteSuggestionDraft ? (
+          <div className="note-suggestion-modal">
+            <Form layout="vertical">
+              <Form.Item label="标题">
+                <Input
+                  value={noteSuggestionDraft.title}
+                  onChange={(event) =>
+                    setNoteSuggestionDraft((current) =>
+                      current ? { ...current, title: event.target.value } : current
+                    )
+                  }
+                />
+              </Form.Item>
+              <Form.Item label="保存到知识库">
+                <Select
+                  value={noteSuggestionDraft.libraryId ?? undefined}
+                  onChange={(value) =>
+                    setNoteSuggestionDraft((current) =>
+                      current ? { ...current, libraryId: value } : current
+                    )
+                  }
+                  options={(activeConversation?.libraries ?? []).map((item) => ({
+                    value: item.id,
+                    label: item.name,
+                  }))}
+                />
+              </Form.Item>
+              <Form.Item label="内容">
+                <TextArea
+                  rows={10}
+                  value={noteSuggestionDraft.content}
+                  onChange={(event) =>
+                    setNoteSuggestionDraft((current) =>
+                      current ? { ...current, content: event.target.value } : current
+                    )
+                  }
+                />
+              </Form.Item>
+            </Form>
+          </div>
+        ) : null}
+      </Modal>
+    </Layout>
+  );
+}
+
+function PublicGraphPage() {
+  const { message } = AntdApp.useApp();
+  const [graph, setGraph] = useState<KnowledgeGraphSnapshot | null>(null);
+  const [analytics, setAnalytics] = useState<PublicGraphAnalytics | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
+  const [directions, setDirections] = useState<GraphResearchDirection[]>([]);
+  const [topicPackage, setTopicPackage] = useState<GraphTopicDocumentPackage | null>(null);
+  const [packageLoading, setPackageLoading] = useState(false);
+  const [libraries, setLibraries] = useState<LibrarySummary[]>([]);
+  const [selectedLibraryId, setSelectedLibraryId] = useState<number | null>(null);
+  const [cloneLoading, setCloneLoading] = useState(false);
+  const [selectedDocumentIds, setSelectedDocumentIds] = useState<number[]>([]);
+  const [cloneStrategy, setCloneStrategy] = useState<GraphCloneStrategy>("skip");
+  const [clonePreview, setClonePreview] = useState<GraphTopicClonePreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [clonePreviewOpen, setClonePreviewOpen] = useState(false);
+  const chartRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      setLoading(true);
+      try {
+        const [snapshot, libraryItems, directionItems, analyticsPayload] = await Promise.all([
+          apiRequest<KnowledgeGraphSnapshot>("/api/libraries/graph/public"),
+          apiRequest<LibrarySummary[]>("/api/libraries"),
+          apiRequest<GraphResearchDirectionList>("/api/libraries/graph/public/directions"),
+          apiRequest<PublicGraphAnalytics>("/api/libraries/graph/public/analytics"),
+        ]);
+        setGraph(snapshot);
+        setSelectedNode(snapshot.nodes[0] ?? null);
+        setLibraries(libraryItems);
+        setSelectedLibraryId(libraryItems[0]?.id ?? null);
+        setDirections(directionItems.items);
+        setAnalytics(analyticsPayload);
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : "加载公共知识图谱失败");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [message]);
+
+  useEffect(() => {
+    if (!selectedNode) {
+      setTopicPackage(null);
+      return;
+    }
+
+    void (async () => {
+      setPackageLoading(true);
+      try {
+        const payload = await apiRequest<GraphTopicDocumentPackage>(
+          `/api/libraries/graph/public/topics/${encodeURIComponent(selectedNode.id)}/documents`
+        );
+        setTopicPackage(payload);
+        setSelectedDocumentIds(payload.documents.map((item) => item.document_id));
+      } catch (error) {
+        setTopicPackage(null);
+        setSelectedDocumentIds([]);
+        message.error(error instanceof Error ? error.message : "加载主题文献包失败");
+      } finally {
+        setPackageLoading(false);
+      }
+    })();
+  }, [message, selectedNode]);
+
+  useEffect(() => {
+    if (!chartRef.current || !graph) {
+      return;
+    }
+
+    const chart = echarts.init(chartRef.current);
+    chart.setOption({
+      backgroundColor: "transparent",
+      tooltip: {
+        trigger: "item",
+      },
+      series: [
+        {
+          type: "graph",
+          layout: "force",
+          roam: true,
+          draggable: true,
+          symbolSize: (value: number[]) => Math.max(28, Math.min(72, value[0] * 2.2)),
+          force: {
+            repulsion: 260,
+            edgeLength: [60, 150],
+          },
+          label: {
+            show: true,
+            color: "#16324f",
+            fontSize: 13,
+            formatter: "{b}",
+          },
+          lineStyle: {
+            color: "rgba(37, 99, 235, 0.28)",
+            width: 1.2,
+          },
+          itemStyle: {
+            color: "#dbeafe",
+            borderColor: "#60a5fa",
+            borderWidth: 1.5,
+          },
+          emphasis: {
+            focus: "adjacency",
+            itemStyle: {
+              color: "#2563eb",
+              borderColor: "#1d4ed8",
+            },
+            label: {
+              color: "#ffffff",
+            },
+          },
+          data: graph.nodes.map((node) => ({
+            id: node.id,
+            name: node.label,
+            value: [node.weight],
+          })),
+          links: graph.edges.map((edge) => ({
+            source: edge.source,
+            target: edge.target,
+            value: edge.weight,
+          })),
+        },
+      ],
+    });
+
+    chart.on("click", (params) => {
+      if (params.dataType !== "node") {
+        return;
+      }
+      const nodeId =
+        typeof params.data === "object" && params.data !== null && "id" in params.data
+          ? String(params.data.id)
+          : null;
+      if (!nodeId) {
+        return;
+      }
+      const node = graph.nodes.find((item) => item.id === nodeId);
+      if (node) {
+        setSelectedNode(node);
+      }
+    });
+
+    const handleResize = () => chart.resize();
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      chart.dispose();
+    };
+  }, [graph]);
+
+  const relatedEdges = useMemo(() => {
+    if (!graph || !selectedNode) {
+      return [];
+    }
+    return graph.edges.filter(
+      (edge) => edge.source === selectedNode.id || edge.target === selectedNode.id
+    );
+  }, [graph, selectedNode]);
+
+  async function handleOpenClonePreview() {
+    if (!selectedNode || !selectedLibraryId) {
+      message.warning("请先选择目标知识库");
+      return;
+    }
+    if (selectedDocumentIds.length === 0) {
+      message.warning("请至少选择一篇文献");
+      return;
+    }
+
+    setPreviewLoading(true);
+    try {
+      const preview = await apiRequest<GraphTopicClonePreview>(
+        `/api/libraries/graph/public/topics/${encodeURIComponent(selectedNode.id)}/clone-preview`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            library_id: selectedLibraryId,
+            document_ids: selectedDocumentIds,
+            strategy: cloneStrategy,
+          }),
+        }
+      );
+      setClonePreview(preview);
+      setClonePreviewOpen(true);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "加载克隆预检查失败");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleCloneTopicPackage() {
+    if (!selectedNode || !selectedLibraryId) {
+      return;
+    }
+    setCloneLoading(true);
+    try {
+      const result = await apiRequest<GraphTopicCloneResult>(
+        `/api/libraries/graph/public/topics/${encodeURIComponent(selectedNode.id)}/clone`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            library_id: selectedLibraryId,
+            document_ids: selectedDocumentIds,
+            strategy: cloneStrategy,
+          }),
+        }
+      );
+      message.success(
+        `已克隆 ${result.cloned_document_count} 篇文献，新增 ${result.cloned_chunk_count} 个 chunk，跳过 ${result.skipped_document_count} 篇`
+      );
+      setClonePreviewOpen(false);
+      setClonePreview(null);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "克隆文献包失败");
+    } finally {
+      setCloneLoading(false);
+    }
+  }
+
+  const allSelected =
+    topicPackage !== null &&
+    topicPackage.documents.length > 0 &&
+    selectedDocumentIds.length === topicPackage.documents.length;
+
+  return (
+    <Layout className="workspace-shell">
+      <WorkspaceNav
+        activeNav="graph"
+        onChange={(key) => {
+          navigateTo(navKeyToRoute(key));
+        }}
+      />
+      <Layout className="workspace-main">
+        <Content className="workspace-content">
+          <div className="graph-page-layout">
+            <section className="workspace-panel graph-main-panel">
+              <div className="graph-hero">
+                <div>
+                  <Title level={2} className="graph-title">
+                    公共知识图谱
+                  </Title>
+                  <Paragraph className="graph-subtitle">
+                    从高频 Source 片段中抽取主题共现关系，帮助科研小白快速感知领域结构与热点交叉方向。
+                  </Paragraph>
+                </div>
+                <Button className="primary-cta" type="primary" onClick={() => navigateTo("/list/knowlege")}>
+                  去创建知识库
+                </Button>
+              </div>
+
+              {analytics ? (
+                <div className="graph-overview-grid">
+                  <div className="graph-overview-card">
+                    <Text type="secondary">Source 文档总数</Text>
+                    <Title level={3}>{analytics.total_source_documents}</Title>
+                  </div>
+                  <div className="graph-overview-card">
+                    <Text type="secondary">Source Chunk 总数</Text>
+                    <Title level={3}>{analytics.total_source_chunks}</Title>
+                  </div>
+                  <div className="graph-overview-card">
+                    <Text type="secondary">活跃知识库数</Text>
+                    <Title level={3}>{analytics.active_library_count}</Title>
+                  </div>
+                </div>
+              ) : null}
+
+              {analytics ? (
+                <div className="graph-chart-grid">
+                  <div className="graph-mini-chart-card">
+                    <Title level={5} className="graph-mini-chart-title">
+                      主题分布
+                    </Title>
+                    <div className="graph-metric-list">
+                      {analytics.topic_distribution.map((item) => (
+                        <div key={item.label} className="graph-metric-row">
+                          <Text>{item.label}</Text>
+                          <div className="graph-metric-bar-wrap">
+                            <div
+                              className="graph-metric-bar"
+                              style={{
+                                width: `${Math.max(
+                                  10,
+                                  (item.value / Math.max(...analytics.topic_distribution.map((entry) => entry.value), 1)) * 100
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                          <Text type="secondary">{item.value}</Text>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="graph-mini-chart-card">
+                    <Title level={5} className="graph-mini-chart-title">
+                      知识库贡献
+                    </Title>
+                    <div className="graph-metric-list">
+                      {analytics.library_contributions.map((item) => (
+                        <div key={item.label} className="graph-metric-row">
+                          <Text>{item.label}</Text>
+                          <div className="graph-metric-bar-wrap">
+                            <div
+                              className="graph-metric-bar alt"
+                              style={{
+                                width: `${Math.max(
+                                  10,
+                                  (item.value / Math.max(...analytics.library_contributions.map((entry) => entry.value), 1)) * 100
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                          <Text type="secondary">{item.value}</Text>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="graph-directions-section">
+                <div className="graph-directions-header">
+                  <Title level={4} className="graph-side-title">
+                    推荐方向
+                  </Title>
+                  <Text type="secondary">基于公共知识图谱的高频交叉主题自动生成</Text>
+                </div>
+                <div className="graph-directions-grid">
+                  {directions.map((direction) => (
+                    <div key={direction.id} className="graph-direction-card">
+                      <div className="graph-direction-top">
+                        <Title level={5} className="graph-direction-title">
+                          {direction.title}
+                        </Title>
+                        <span className="stat-pill">{direction.package_document_count} 篇基础文献</span>
+                      </div>
+                      <Paragraph className="graph-direction-summary">{direction.summary}</Paragraph>
+                      <Text className="graph-direction-reason">{direction.recommended_reason}</Text>
+                      <div className="graph-direction-stats">
+                        <span className="graph-direction-stat">
+                          {direction.supporting_document_count} 篇支撑文献
+                        </span>
+                        <span className="graph-direction-stat">
+                          {direction.supporting_library_count} 个知识库
+                        </span>
+                      </div>
+                      <div className="graph-direction-actions">
+                        <Button
+                          className="app-secondary-button"
+                          onClick={() => {
+                            const node = graph?.nodes.find((item) => item.id === direction.primary_topic_id) ?? null;
+                            if (node) {
+                              setSelectedNode(node);
+                            }
+                          }}
+                        >
+                          查看主题
+                        </Button>
+                        <Button
+                          className="primary-cta"
+                          type="primary"
+                          onClick={() => {
+                            const node = graph?.nodes.find((item) => item.id === direction.primary_topic_id) ?? null;
+                            if (node) {
+                              setSelectedNode(node);
+                            }
+                          }}
+                        >
+                          准备克隆
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {loading ? (
+                <div className="detail-loading">
+                  <Spin size="large" />
+                </div>
+              ) : (
+                <div ref={chartRef} className="graph-canvas" />
+              )}
+            </section>
+
+            <aside className="workspace-panel graph-side-panel">
+              <Title level={4} className="graph-side-title">
+                主题详情
+              </Title>
+              {selectedNode ? (
+                <div className="graph-topic-card">
+                  <Title level={3} className="graph-topic-name">
+                    {selectedNode.label}
+                  </Title>
+                  <div className="graph-topic-stats">
+                    <span className="stat-pill">{selectedNode.weight} 次共现</span>
+                    <span className="stat-pill">{selectedNode.document_count} 篇文档</span>
+                    <span className="stat-pill">{selectedNode.library_count} 个知识库</span>
+                  </div>
+                  <div className="graph-related-list">
+                    <Text className="graph-related-title">相邻主题</Text>
+                    {relatedEdges.length === 0 ? (
+                      <Text type="secondary">当前暂无相邻主题</Text>
+                    ) : (
+                      relatedEdges.map((edge) => {
+                        const otherId = edge.source === selectedNode.id ? edge.target : edge.source;
+                        const otherNode = graph?.nodes.find((node) => node.id === otherId);
+                        return (
+                          <div key={`${edge.source}-${edge.target}`} className="graph-related-item">
+                            <Text>{otherNode?.label ?? otherId}</Text>
+                            <Text type="secondary">共现 {edge.weight}</Text>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  <div className="graph-package-section">
+                    <div className="graph-package-header">
+                      <Text className="graph-related-title">核心文献包</Text>
+                      <Space size={10}>
+                        {topicPackage ? (
+                          <Text type="secondary">
+                            {topicPackage.document_count} 篇 / {topicPackage.total_chunk_count} chunks
+                          </Text>
+                        ) : null}
+                        {topicPackage && topicPackage.documents.length > 0 ? (
+                          <Checkbox
+                            checked={allSelected}
+                            onChange={(event) =>
+                              setSelectedDocumentIds(
+                                event.target.checked
+                                  ? topicPackage.documents.map((item) => item.document_id)
+                                  : []
+                              )
+                            }
+                          >
+                            全选
+                          </Checkbox>
+                        ) : null}
+                      </Space>
+                    </div>
+                    {packageLoading ? (
+                      <div className="graph-package-loading">
+                        <Spin />
+                      </div>
+                    ) : topicPackage && topicPackage.documents.length > 0 ? (
+                      <div className="graph-package-list">
+                        {topicPackage.documents.map((document) => (
+                          <div
+                            key={document.document_id}
+                          >
+                            <div
+                              className={`graph-doc-card ${
+                                selectedDocumentIds.includes(document.document_id) ? "selected" : ""
+                              }`}
+                            >
+                              <div className="graph-doc-card-select">
+                                <Checkbox
+                                  checked={selectedDocumentIds.includes(document.document_id)}
+                                  onChange={(event) =>
+                                    setSelectedDocumentIds((current) =>
+                                      event.target.checked
+                                        ? [...current, document.document_id]
+                                        : current.filter((item) => item !== document.document_id)
+                                    )
+                                  }
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                className="graph-doc-card-body"
+                                onClick={() =>
+                                  navigateTo("/detail/knowlege", document.library_id, null, {
+                                    documentId: document.document_id,
+                                  })
+                                }
+                              >
+                                <div className="graph-doc-card-top">
+                                  <Text strong>{document.title}</Text>
+                                  <Space size={8}>
+                                    {document.duplicate_in_target ? (
+                                      <span className="graph-duplicate-badge">可能重复</span>
+                                    ) : null}
+                                    <span className="stat-pill">{document.matched_chunk_count} 命中</span>
+                                  </Space>
+                                </div>
+                                <Text className="graph-doc-meta" type="secondary">
+                                  {document.library_name} · {document.chunk_count} chunks
+                                </Text>
+                                <Paragraph className="graph-doc-preview" ellipsis={{ rows: 3 }}>
+                                  {document.preview || "暂无预览内容"}
+                                </Paragraph>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前主题下暂无可克隆文献" />
+                    )}
+                  </div>
+                  <div className="graph-clone-panel">
+                    <Text className="graph-related-title">克隆到我的知识库</Text>
+                    <Select
+                      size="large"
+                      value={selectedLibraryId ?? undefined}
+                      onChange={(value) => setSelectedLibraryId(value)}
+                      placeholder="选择一个目标知识库"
+                      options={libraries.map((library) => ({
+                        value: library.id,
+                        label: `${library.name} · ${library.index_model}`,
+                      }))}
+                    />
+                    {topicPackage?.duplicate_count ? (
+                      <Alert
+                        type="info"
+                        showIcon
+                        message={`当前文献包中有 ${topicPackage.duplicate_count} 篇标题可能重复`}
+                      />
+                    ) : null}
+                    <div className="graph-clone-strategy">
+                      <Text className="graph-clone-strategy-label">重复处理</Text>
+                      <Radio.Group
+                        value={cloneStrategy}
+                        onChange={(event) => setCloneStrategy(event.target.value as GraphCloneStrategy)}
+                      >
+                        <Radio.Button value="skip">跳过重复</Radio.Button>
+                        <Radio.Button value="duplicate">保留副本</Radio.Button>
+                      </Radio.Group>
+                    </div>
+                    <Button
+                      className="primary-cta graph-clone-button"
+                      type="primary"
+                      block
+                      loading={previewLoading}
+                      disabled={!selectedLibraryId || selectedDocumentIds.length === 0}
+                      onClick={() => {
+                        void handleOpenClonePreview();
+                      }}
+                    >
+                      克隆已选文献 ({selectedDocumentIds.length})
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Empty description="点击图谱中的主题节点查看详情" />
+              )}
+            </aside>
+          </div>
+        </Content>
+      </Layout>
+      <Modal
+        open={clonePreviewOpen}
+        title="确认克隆文献包"
+        onCancel={() => {
+          if (cloneLoading) {
+            return;
+          }
+          setClonePreviewOpen(false);
+        }}
+        onOk={() => void handleCloneTopicPackage()}
+        okText="确认克隆"
+        cancelText="取消"
+        confirmLoading={cloneLoading}
+        destroyOnHidden
+      >
+        {clonePreview ? (
+          <div className="graph-clone-preview">
+            <div className="graph-clone-preview-grid">
+              <div className="graph-clone-preview-stat">
+                <Text type="secondary">已选文献</Text>
+                <Title level={3}>{clonePreview.selected_document_count}</Title>
+              </div>
+              <div className="graph-clone-preview-stat">
+                <Text type="secondary">预计新增文献</Text>
+                <Title level={3}>{clonePreview.estimated_new_document_count}</Title>
+              </div>
+              <div className="graph-clone-preview-stat">
+                <Text type="secondary">预计新增 Chunks</Text>
+                <Title level={3}>{clonePreview.estimated_new_chunk_count}</Title>
+              </div>
+              <div className="graph-clone-preview-stat">
+                <Text type="secondary">疑似重复</Text>
+                <Title level={3}>{clonePreview.duplicate_document_count}</Title>
+              </div>
+            </div>
+            <Alert
+              type="info"
+              showIcon
+              message={
+                cloneStrategy === "skip"
+                  ? `当前策略为“跳过重复”，预计跳过 ${clonePreview.skipped_document_count} 篇。`
+                  : `当前策略为“保留副本”，重复文献会以“标题-克隆”形式导入。`
+              }
+            />
+          </div>
+        ) : (
+          <div className="graph-package-loading">
+            <Spin />
+          </div>
+        )}
+      </Modal>
     </Layout>
   );
 }
@@ -2893,11 +4543,21 @@ function AppContent() {
   if (route.path === "/list/chat") {
     return <ChatPage appId={route.appId} conversationId={route.conversationId} />;
   }
+  if (route.path === "/graph/public") {
+    return <PublicGraphPage />;
+  }
   if (route.path === "/list/knowlege") {
     return <ListPage activeNav="knowledge" />;
   }
   if (route.path === "/detail/knowlege") {
-    return <DetailPage datasetId={route.datasetId} label={route.label} />;
+    return (
+      <DetailPage
+        datasetId={route.datasetId}
+        label={route.label}
+        documentId={route.documentId}
+        highlightChunkId={route.highlightChunkId}
+      />
+    );
   }
   return <LandingPage />;
 }

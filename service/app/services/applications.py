@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
+import time
 from collections import defaultdict
 
 from fastapi import HTTPException, status
 
 from app.core.database import get_connection
 from app.domain.application import (
+    AgentMode,
+    AgentModeOption,
     ApplicationCreate,
     ChatReplyCreate,
+    ChatReplyRegenerateResult,
     ChatReplyResult,
     ApplicationDetail,
     ApplicationDuplicateCreate,
@@ -17,6 +22,9 @@ from app.domain.application import (
     ApplicationStatusUpdate,
     ApplicationUpdate,
     CitationChunk,
+    ChatTraceChunk,
+    ChatTraceDetail,
+    ChatTraceLibrary,
     ChatModelOption,
     ModelConnectionTestRequest,
     ModelConnectionTestResult,
@@ -31,6 +39,85 @@ from app.domain.application import (
 from app.domain.knowledge_base import LibrarySummary
 from app.services.embedding import embed_texts
 from app.services.vector_store import search_library_vectors
+
+
+AGENT_MODE_OPTIONS = [
+    AgentModeOption(
+        key=AgentMode.general,
+        label="通用科研助手",
+        description="适合自由问答、基础检索与常规知识库对话。",
+        suggested_opening_message="你好，我可以结合你的知识库回答科研相关问题，并尽量给出依据。",
+        suggested_system_prompt="你是一名严谨的科研助手。优先基于用户提供的知识库回答问题，表达清晰、克制，不虚构依据。",
+        suggested_retrieval_enabled=True,
+        suggested_top_k=6,
+        suggested_require_citations=True,
+    ),
+    AgentModeOption(
+        key=AgentMode.paper_reading,
+        label="速读论文",
+        description="快速提炼论文问题定义、方法、贡献、实验结论与局限性。",
+        suggested_opening_message="你好，我可以帮助你快速拆解论文内容，并结合知识库给出重点与依据。",
+        suggested_system_prompt="你是一名论文速读助手。优先输出：研究问题、核心方法、创新点、实验结论、局限性；若有依据请明确对应引用。",
+        suggested_retrieval_enabled=True,
+        suggested_top_k=8,
+        suggested_require_citations=True,
+    ),
+    AgentModeOption(
+        key=AgentMode.literature_review,
+        label="撰写综述",
+        description="用于相关工作梳理、研究脉络总结、主题比较与综述草稿生成。",
+        suggested_opening_message="你好，我可以根据多个知识库中的文献，帮你梳理研究脉络并生成综述草稿。",
+        suggested_system_prompt="你是一名综述写作助手。请按主题、时间线、方法流派或问题脉络组织内容，强调对比关系与研究空白，并尽量给出引用。",
+        suggested_retrieval_enabled=True,
+        suggested_top_k=10,
+        suggested_require_citations=True,
+    ),
+    AgentModeOption(
+        key=AgentMode.format_rewrite,
+        label="格式改写",
+        description="用于学术表达润色、摘要压缩、段落改写和格式整理。",
+        suggested_opening_message="你好，我可以帮你把科研内容改写成更规范、更清晰的学术表达。",
+        suggested_system_prompt="你是一名学术改写助手。保持原意准确，不凭空扩写事实，优先优化结构、语言清晰度和学术风格。",
+        suggested_retrieval_enabled=False,
+        suggested_top_k=4,
+        suggested_require_citations=False,
+    ),
+]
+
+AGENT_MODE_OUTPUT_FORMATS: dict[AgentMode, str] = {
+    AgentMode.general: (
+        "When appropriate, structure the answer with concise markdown headings and short bullet points."
+    ),
+    AgentMode.paper_reading: (
+        "Format the answer in markdown using exactly these sections when applicable:\n"
+        "## 研究问题\n"
+        "## 核心方法\n"
+        "## 创新点\n"
+        "## 实验结论\n"
+        "## 局限性\n"
+        "Each section should be concise and evidence-driven."
+    ),
+    AgentMode.literature_review: (
+        "Format the answer in markdown using exactly these sections when applicable:\n"
+        "## 研究脉络\n"
+        "## 代表工作\n"
+        "## 方法差异\n"
+        "## 当前空白\n"
+        "## 可行切入点\n"
+        "Highlight comparison and synthesis instead of isolated summaries."
+    ),
+    AgentMode.format_rewrite: (
+        "Format the answer in markdown using exactly these sections when applicable:\n"
+        "## 改写结果\n"
+        "## 修改说明\n"
+        "Keep the rewrite polished, faithful, and directly reusable."
+    ),
+}
+
+
+def _get_agent_mode_option(mode: str | AgentMode) -> AgentModeOption:
+    normalized = AgentMode(mode)
+    return next((item for item in AGENT_MODE_OPTIONS if item.key == normalized), AGENT_MODE_OPTIONS[0])
 
 
 def _mask_api_key(value: str | None) -> str | None:
@@ -101,6 +188,7 @@ def _build_application_detail(connection: sqlite3.Connection, app_id: int) -> Ap
             a.id,
             a.name,
             a.description,
+            a.agent_mode,
             a.opening_message,
             a.system_prompt,
             a.chat_provider,
@@ -149,7 +237,9 @@ def _build_conversation_detail(connection: sqlite3.Connection, conversation_id: 
             c.id,
             c.app_id,
             c.title,
+            c.agent_mode_snapshot AS agent_mode,
             c.app_name_snapshot,
+            c.agent_mode_snapshot,
             c.opening_message_snapshot,
             c.system_prompt_snapshot,
             c.chat_provider,
@@ -241,6 +331,7 @@ def _get_conversation_runtime(connection: sqlite3.Connection, conversation_id: i
             c.id,
             c.app_id,
             c.title,
+            c.agent_mode_snapshot AS agent_mode,
             c.app_name_snapshot,
             c.opening_message_snapshot,
             c.system_prompt_snapshot,
@@ -377,6 +468,20 @@ def _retrieve_citation_chunks(
     return citations
 
 
+def _load_trace_libraries(connection: sqlite3.Connection, conversation_id: int) -> list[ChatTraceLibrary]:
+    rows = connection.execute(
+        """
+        SELECT l.id, l.name, l.index_model
+        FROM conversation_libraries cl
+        JOIN libraries l ON l.id = cl.library_id
+        WHERE cl.conversation_id = ?
+        ORDER BY l.id ASC
+        """,
+        (conversation_id,),
+    ).fetchall()
+    return [ChatTraceLibrary(**dict(row)) for row in rows]
+
+
 def _build_chat_messages(
     runtime_row: sqlite3.Row,
     history: list[MessageRecord],
@@ -388,6 +493,17 @@ def _build_chat_messages(
     system_parts: list[str] = []
     if runtime_row["system_prompt_snapshot"]:
         system_parts.append(runtime_row["system_prompt_snapshot"].strip())
+
+    agent_mode = AgentMode(runtime_row["agent_mode"])
+    agent_mode_option = _get_agent_mode_option(agent_mode)
+    if agent_mode != AgentMode.general:
+        system_parts.insert(
+            0,
+            f"Current agent mode: {agent_mode_option.label}. {agent_mode_option.description}",
+        )
+    mode_output_format = AGENT_MODE_OUTPUT_FORMATS.get(agent_mode)
+    if mode_output_format:
+        system_parts.append(mode_output_format)
 
     if citations:
         context_lines = []
@@ -417,6 +533,103 @@ def _build_chat_messages(
 
     messages.append({"role": MessageRole.user.value, "content": user_input.strip()})
     return messages
+
+
+def _create_chat_trace(
+    connection: sqlite3.Connection,
+    conversation_id: int,
+    user_message_id: int | None,
+    assistant_message_id: int,
+    runtime_row: sqlite3.Row,
+    user_input: str,
+    llm_messages: list[dict[str, str]],
+    citations: list[CitationChunk],
+    response_time_ms: int,
+    fallback_used: bool,
+) -> int:
+    trace_row = connection.execute(
+        """
+        INSERT INTO chat_traces (
+            conversation_id,
+            assistant_message_id,
+            user_message_id,
+            provider,
+            model,
+            temperature,
+            max_tokens,
+            retrieval_enabled,
+            allow_note_chunks,
+            top_k,
+            require_citations,
+            fallback_to_general,
+            fallback_used,
+            response_time_ms,
+            user_input,
+            system_prompt_snapshot,
+            llm_messages_json,
+            libraries_json,
+            citations_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING id
+        """,
+        (
+            conversation_id,
+            assistant_message_id,
+            user_message_id,
+            runtime_row["chat_provider"],
+            runtime_row["chat_model"],
+            float(runtime_row["temperature"]),
+            int(runtime_row["max_tokens"]),
+            1 if bool(runtime_row["retrieval_enabled"]) else 0,
+            1 if bool(runtime_row["allow_note_chunks"]) else 0,
+            int(runtime_row["top_k"]),
+            1 if bool(runtime_row["require_citations"]) else 0,
+            1 if bool(runtime_row["fallback_to_general"]) else 0,
+            1 if fallback_used else 0,
+            response_time_ms,
+            user_input.strip(),
+            runtime_row["system_prompt_snapshot"] or "",
+            json.dumps(llm_messages, ensure_ascii=False),
+            json.dumps([item.model_dump() for item in _load_trace_libraries(connection, conversation_id)], ensure_ascii=False),
+            json.dumps([item.model_dump() for item in citations], ensure_ascii=False),
+        ),
+    ).fetchone()
+    return int(trace_row["id"])
+
+
+def get_chat_trace_by_message(message_id: int) -> ChatTraceDetail:
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT * FROM chat_traces WHERE assistant_message_id = ?",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trace not found.")
+
+    return ChatTraceDetail(
+        id=row["id"],
+        conversation_id=row["conversation_id"],
+        assistant_message_id=row["assistant_message_id"],
+        user_message_id=row["user_message_id"],
+        provider=row["provider"],
+        model=row["model"],
+        temperature=row["temperature"],
+        max_tokens=row["max_tokens"],
+        retrieval_enabled=bool(row["retrieval_enabled"]),
+        allow_note_chunks=bool(row["allow_note_chunks"]),
+        top_k=row["top_k"],
+        require_citations=bool(row["require_citations"]),
+        fallback_to_general=bool(row["fallback_to_general"]),
+        fallback_used=bool(row["fallback_used"]),
+        response_time_ms=row["response_time_ms"],
+        user_input=row["user_input"],
+        system_prompt_snapshot=row["system_prompt_snapshot"],
+        llm_messages=json.loads(row["llm_messages_json"] or "[]"),
+        libraries=[ChatTraceLibrary(**item) for item in json.loads(row["libraries_json"] or "[]")],
+        citations=[ChatTraceChunk(**item) for item in json.loads(row["citations_json"] or "[]")],
+        created_at=row["created_at"],
+    )
 
 
 def _generate_chat_completion(
@@ -506,6 +719,7 @@ def list_applications() -> list[ApplicationSummary]:
                 a.name,
                 a.description,
                 a.status,
+                a.agent_mode,
                 a.chat_provider,
                 a.chat_model,
                 a.retrieval_enabled,
@@ -549,6 +763,10 @@ def list_chat_model_options() -> list[ChatModelOption]:
     ]
 
 
+def list_agent_mode_options() -> list[AgentModeOption]:
+    return AGENT_MODE_OPTIONS
+
+
 def create_application(payload: ApplicationCreate) -> ApplicationDetail:
     try:
         with get_connection() as connection:
@@ -556,17 +774,18 @@ def create_application(payload: ApplicationCreate) -> ApplicationDetail:
             row = connection.execute(
                 """
                 INSERT INTO apps (
-                    name, description, opening_message, system_prompt, chat_provider,
+                    name, description, agent_mode, opening_message, system_prompt, chat_provider,
                     chat_model, api_key, temperature, max_tokens, status,
                     retrieval_enabled, allow_note_chunks, top_k, require_citations,
                     fallback_to_general, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 RETURNING id
                 """,
                 (
                     payload.name.strip(),
                     payload.description.strip(),
+                    payload.agent_mode.value,
                     payload.opening_message.strip(),
                     payload.system_prompt.strip(),
                     payload.chat_provider.strip(),
@@ -620,6 +839,7 @@ def update_application(app_id: int, payload: ApplicationUpdate) -> ApplicationDe
                 SET
                     name = ?,
                     description = ?,
+                    agent_mode = ?,
                     opening_message = ?,
                     system_prompt = ?,
                     chat_provider = ?,
@@ -639,6 +859,7 @@ def update_application(app_id: int, payload: ApplicationUpdate) -> ApplicationDe
                 (
                     payload.name.strip(),
                     payload.description.strip(),
+                    payload.agent_mode.value,
                     payload.opening_message.strip(),
                     payload.system_prompt.strip(),
                     payload.chat_provider.strip(),
@@ -687,6 +908,7 @@ def duplicate_application(app_id: int, payload: ApplicationDuplicateCreate) -> A
             SELECT
                 name,
                 description,
+                agent_mode,
                 opening_message,
                 system_prompt,
                 chat_provider,
@@ -717,7 +939,7 @@ def duplicate_application(app_id: int, payload: ApplicationDuplicateCreate) -> A
             inserted = connection.execute(
                 """
                 INSERT INTO apps (
-                    name, description, opening_message, system_prompt, chat_provider,
+                    name, description, agent_mode, opening_message, system_prompt, chat_provider,
                     chat_model, api_key, temperature, max_tokens, status,
                     retrieval_enabled, allow_note_chunks, top_k, require_citations,
                     fallback_to_general, updated_at
@@ -728,6 +950,7 @@ def duplicate_application(app_id: int, payload: ApplicationDuplicateCreate) -> A
                 (
                     payload.name.strip(),
                     row["description"],
+                    row["agent_mode"],
                     row["opening_message"],
                     row["system_prompt"],
                     row["chat_provider"],
@@ -775,6 +998,7 @@ def list_conversations(app_id: int) -> list[ConversationSummary]:
                 c.id,
                 c.app_id,
                 c.title,
+                c.agent_mode_snapshot AS agent_mode,
                 c.chat_provider,
                 c.chat_model,
                 c.created_at,
@@ -799,6 +1023,7 @@ def create_conversation(app_id: int, payload: ConversationCreate) -> Conversatio
             SELECT
                 id,
                 name,
+                agent_mode,
                 opening_message,
                 system_prompt,
                 chat_provider,
@@ -825,17 +1050,18 @@ def create_conversation(app_id: int, payload: ConversationCreate) -> Conversatio
         conversation_row = connection.execute(
             """
             INSERT INTO conversations (
-                app_id, title, app_name_snapshot, opening_message_snapshot, system_prompt_snapshot,
+                app_id, title, app_name_snapshot, agent_mode_snapshot, opening_message_snapshot, system_prompt_snapshot,
                 chat_provider, chat_model, temperature, max_tokens, retrieval_enabled, allow_note_chunks, top_k,
                 require_citations, fallback_to_general, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             RETURNING id
             """,
             (
                 app_id,
                 title[:200],
                 app_row["name"],
+                app_row["agent_mode"],
                 app_row["opening_message"],
                 app_row["system_prompt"],
                 app_row["chat_provider"],
@@ -936,6 +1162,7 @@ def append_message(conversation_id: int, payload: MessageCreate) -> MessageRecor
 def reply_in_conversation(conversation_id: int, payload: ChatReplyCreate) -> ChatReplyResult:
     with get_connection() as connection:
         runtime = _get_conversation_runtime(connection, conversation_id)
+        llm_messages: list[dict[str, str]] = []
 
         citations: list[CitationChunk] = []
         if bool(runtime["retrieval_enabled"]):
@@ -972,15 +1199,29 @@ def reply_in_conversation(conversation_id: int, payload: ChatReplyCreate) -> Cha
                 "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (conversation_id,),
             )
+            trace_id = _create_chat_trace(
+                connection=connection,
+                conversation_id=conversation_id,
+                user_message_id=user_row["id"],
+                assistant_message_id=assistant_row["id"],
+                runtime_row=runtime,
+                user_input=payload.content.strip(),
+                llm_messages=[],
+                citations=[],
+                response_time_ms=0,
+                fallback_used=True,
+            )
             return ChatReplyResult(
                 user_message=MessageRecord(**dict(user_row)),
                 assistant_message=MessageRecord(**dict(assistant_row)),
                 citations=[],
+                trace_id=trace_id,
             )
 
         history = _load_recent_messages(connection, conversation_id)
         api_key = _resolve_api_key(runtime["chat_provider"], runtime["api_key"])
         llm_messages = _build_chat_messages(runtime, history, citations, payload.content.strip())
+        started_at = time.perf_counter()
         answer = _generate_chat_completion(
             provider=runtime["chat_provider"],
             model=runtime["chat_model"],
@@ -989,6 +1230,7 @@ def reply_in_conversation(conversation_id: int, payload: ChatReplyCreate) -> Cha
             max_tokens=int(runtime["max_tokens"]),
             messages=llm_messages,
         )
+        response_time_ms = int((time.perf_counter() - started_at) * 1000)
 
         user_row = connection.execute(
             """
@@ -1010,9 +1252,152 @@ def reply_in_conversation(conversation_id: int, payload: ChatReplyCreate) -> Cha
             "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (conversation_id,),
         )
+        trace_id = _create_chat_trace(
+            connection=connection,
+            conversation_id=conversation_id,
+            user_message_id=user_row["id"],
+            assistant_message_id=assistant_row["id"],
+            runtime_row=runtime,
+            user_input=payload.content.strip(),
+            llm_messages=llm_messages,
+            citations=citations,
+            response_time_ms=response_time_ms,
+            fallback_used=False,
+        )
 
     return ChatReplyResult(
         user_message=MessageRecord(**dict(user_row)),
         assistant_message=MessageRecord(**dict(assistant_row)),
         citations=citations,
+        trace_id=trace_id,
+    )
+
+
+def regenerate_last_reply(conversation_id: int) -> ChatReplyRegenerateResult:
+    with get_connection() as connection:
+        runtime = _get_conversation_runtime(connection, conversation_id)
+
+        last_user_row = connection.execute(
+            """
+            SELECT id, conversation_id, role, content, created_at
+            FROM messages
+            WHERE conversation_id = ? AND role = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (conversation_id, MessageRole.user.value),
+        ).fetchone()
+        if last_user_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No user message available to regenerate.",
+            )
+
+        last_assistant_row = connection.execute(
+            """
+            SELECT id
+            FROM messages
+            WHERE conversation_id = ? AND role = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (conversation_id, MessageRole.assistant.value),
+        ).fetchone()
+        if last_assistant_row is not None:
+            connection.execute("DELETE FROM messages WHERE id = ?", (last_assistant_row["id"],))
+
+        citations: list[CitationChunk] = []
+        if bool(runtime["retrieval_enabled"]):
+            citations = _retrieve_citation_chunks(
+                connection=connection,
+                conversation_id=conversation_id,
+                question=last_user_row["content"].strip(),
+                allow_note_chunks=bool(runtime["allow_note_chunks"]),
+                top_k=int(runtime["top_k"]),
+            )
+
+        if bool(runtime["retrieval_enabled"]) and not citations and not bool(runtime["fallback_to_general"]):
+            assistant_row = connection.execute(
+                """
+                INSERT INTO messages (conversation_id, role, content)
+                VALUES (?, ?, ?)
+                RETURNING id, conversation_id, role, content, created_at
+                """,
+                (
+                    conversation_id,
+                    MessageRole.assistant.value,
+                    "当前没有检索到可用的知识库依据，且该应用未开启泛化回答。请换个问题，或检查关联知识库内容。",
+                ),
+            ).fetchone()
+            connection.execute(
+                "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (conversation_id,),
+            )
+            trace_id = _create_chat_trace(
+                connection=connection,
+                conversation_id=conversation_id,
+                user_message_id=last_user_row["id"],
+                assistant_message_id=assistant_row["id"],
+                runtime_row=runtime,
+                user_input=last_user_row["content"].strip(),
+                llm_messages=[],
+                citations=[],
+                response_time_ms=0,
+                fallback_used=True,
+            )
+            return ChatReplyRegenerateResult(
+                assistant_message=MessageRecord(**dict(assistant_row)),
+                citations=[],
+                trace_id=trace_id,
+            )
+
+        history = _load_recent_messages(connection, conversation_id)
+        history_without_latest_user = [item for item in history if item.id != last_user_row["id"]]
+        api_key = _resolve_api_key(runtime["chat_provider"], runtime["api_key"])
+        llm_messages = _build_chat_messages(
+            runtime,
+            history_without_latest_user,
+            citations,
+            last_user_row["content"].strip(),
+        )
+        started_at = time.perf_counter()
+        answer = _generate_chat_completion(
+            provider=runtime["chat_provider"],
+            model=runtime["chat_model"],
+            api_key=api_key,
+            temperature=float(runtime["temperature"]),
+            max_tokens=int(runtime["max_tokens"]),
+            messages=llm_messages,
+        )
+        response_time_ms = int((time.perf_counter() - started_at) * 1000)
+
+        assistant_row = connection.execute(
+            """
+            INSERT INTO messages (conversation_id, role, content)
+            VALUES (?, ?, ?)
+            RETURNING id, conversation_id, role, content, created_at
+            """,
+            (conversation_id, MessageRole.assistant.value, answer),
+        ).fetchone()
+        connection.execute(
+            "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (conversation_id,),
+        )
+        trace_id = _create_chat_trace(
+            connection=connection,
+            conversation_id=conversation_id,
+            user_message_id=last_user_row["id"],
+            assistant_message_id=assistant_row["id"],
+            runtime_row=runtime,
+            user_input=last_user_row["content"].strip(),
+            llm_messages=llm_messages,
+            citations=citations,
+            response_time_ms=response_time_ms,
+            fallback_used=False,
+        )
+
+    return ChatReplyRegenerateResult(
+        assistant_message=MessageRecord(**dict(assistant_row)),
+        citations=citations,
+        trace_id=trace_id,
     )

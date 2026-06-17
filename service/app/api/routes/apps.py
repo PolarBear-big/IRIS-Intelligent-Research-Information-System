@@ -7,8 +7,11 @@ from app.domain.application import (
     ApplicationSummary,
     ApplicationStatusUpdate,
     ApplicationUpdate,
+    AgentModeOption,
     ChatReplyCreate,
+    ChatReplyRegenerateResult,
     ChatReplyResult,
+    ChatTraceDetail,
     ChatModelOption,
     ModelConnectionTestRequest,
     ModelConnectionTestResult,
@@ -21,14 +24,17 @@ from app.domain.application import (
 )
 from app.services.applications import (
     append_message,
+    regenerate_last_reply,
     reply_in_conversation,
     create_application,
     create_conversation,
     delete_application,
     delete_conversation,
     duplicate_application,
+    get_chat_trace_by_message,
     get_application,
     get_conversation,
+    list_agent_mode_options,
     list_chat_model_options,
     list_applications,
     list_conversations,
@@ -49,6 +55,11 @@ def list_application_items() -> list[ApplicationSummary]:
 @router.get("/options/models", response_model=list[ChatModelOption])
 def list_chat_model_option_items() -> list[ChatModelOption]:
     return list_chat_model_options()
+
+
+@router.get("/options/agent-modes", response_model=list[AgentModeOption])
+def list_agent_mode_option_items() -> list[AgentModeOption]:
+    return list_agent_mode_options()
 
 
 @router.post("/test-connection", response_model=ModelConnectionTestResult)
@@ -125,6 +136,15 @@ def delete_conversation_item(conversation_id: int) -> None:
 
 
 @router.post(
+    "/conversations/{conversation_id}/regenerate-last-reply",
+    response_model=ChatReplyRegenerateResult,
+    status_code=status.HTTP_201_CREATED,
+)
+def regenerate_last_reply_item(conversation_id: int) -> ChatReplyRegenerateResult:
+    return regenerate_last_reply(conversation_id)
+
+
+@router.post(
     "/conversations/{conversation_id}/reply",
     response_model=ChatReplyResult,
     status_code=status.HTTP_201_CREATED,
@@ -143,3 +163,8 @@ def reply_in_conversation_item(
 )
 def append_message_item(conversation_id: int, payload: MessageCreate) -> MessageRecord:
     return append_message(conversation_id, payload)
+
+
+@router.get("/messages/{message_id}/trace", response_model=ChatTraceDetail)
+def get_message_trace_item(message_id: int) -> ChatTraceDetail:
+    return get_chat_trace_by_message(message_id)

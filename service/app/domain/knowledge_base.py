@@ -28,6 +28,11 @@ class ChunkingStrategy(str, Enum):
     semantic = "semantic"
 
 
+class GraphCloneStrategy(str, Enum):
+    skip = "skip"
+    duplicate = "duplicate"
+
+
 class ChunkingOptions(BaseModel):
     strategy: ChunkingStrategy = ChunkingStrategy.recursive
     max_chunk_size: int = Field(default=1200, ge=200, le=6000)
@@ -102,6 +107,10 @@ class ChunkRecord(BaseModel):
     created_at: str
 
 
+class ChunkUpdate(BaseModel):
+    content: str = Field(min_length=1)
+
+
 class DocumentSummary(BaseModel):
     id: int
     library_id: int
@@ -131,3 +140,97 @@ class ChunkingStrategyDescriptor(BaseModel):
     recommended_for: list[str]
     parameter_hints: list[str]
     fields: list[ChunkingFieldDescriptor]
+
+
+class GraphNode(BaseModel):
+    id: str
+    label: str
+    weight: int
+    document_count: int
+    library_count: int
+
+
+class GraphEdge(BaseModel):
+    source: str
+    target: str
+    weight: int
+
+
+class KnowledgeGraphSnapshot(BaseModel):
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+
+
+class GraphTopicDocumentSummary(BaseModel):
+    document_id: int
+    library_id: int
+    library_name: str
+    title: str
+    chunk_count: int
+    matched_chunk_count: int
+    created_at: str
+    preview: str
+    duplicate_in_target: bool = False
+
+
+class GraphTopicDocumentPackage(BaseModel):
+    topic_id: str
+    topic_label: str
+    document_count: int
+    total_chunk_count: int
+    duplicate_count: int = 0
+    documents: list[GraphTopicDocumentSummary]
+
+
+class GraphTopicCloneRequest(BaseModel):
+    library_id: int
+    document_ids: list[int] = Field(default_factory=list)
+    strategy: GraphCloneStrategy = GraphCloneStrategy.skip
+
+
+class GraphTopicCloneResult(BaseModel):
+    topic_id: str
+    library_id: int
+    cloned_document_count: int
+    cloned_chunk_count: int
+    skipped_document_count: int = 0
+    duplicate_document_count: int = 0
+
+
+class GraphTopicClonePreview(BaseModel):
+    topic_id: str
+    library_id: int
+    selected_document_count: int
+    estimated_new_document_count: int
+    estimated_new_chunk_count: int
+    duplicate_document_count: int
+    skipped_document_count: int
+
+
+class GraphResearchDirection(BaseModel):
+    id: str
+    title: str
+    summary: str
+    topic_ids: list[str]
+    primary_topic_id: str
+    supporting_document_count: int
+    supporting_library_count: int
+    recommended_reason: str
+    package_document_count: int
+
+
+class GraphResearchDirectionList(BaseModel):
+    items: list[GraphResearchDirection]
+
+
+class GraphMetricItem(BaseModel):
+    label: str
+    value: int
+
+
+class PublicGraphAnalytics(BaseModel):
+    total_source_documents: int
+    total_source_chunks: int
+    active_library_count: int
+    topic_distribution: list[GraphMetricItem]
+    library_contributions: list[GraphMetricItem]

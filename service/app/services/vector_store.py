@@ -120,6 +120,38 @@ def delete_library_vector_index(library_id: int) -> None:
     index_path.unlink(missing_ok=True)
 
 
+def delete_chunk_vector(
+    connection: sqlite3.Connection,
+    library_id: int,
+    chunk_id: int,
+) -> None:
+    row = connection.execute(
+        """
+        SELECT vector_id
+        FROM chunk_vectors
+        WHERE library_id = ? AND chunk_id = ?
+        """,
+        (library_id, chunk_id),
+    ).fetchone()
+    if row is None:
+        return
+
+    index_path = _library_index_path(library_id)
+    if index_path.exists():
+        faiss = _load_faiss()
+        import numpy as np
+
+        index = faiss.read_index(str(index_path))
+        ids = np.asarray([row["vector_id"]], dtype="int64")
+        index.remove_ids(ids)
+        faiss.write_index(index, str(index_path))
+
+    connection.execute(
+        "DELETE FROM chunk_vectors WHERE library_id = ? AND chunk_id = ?",
+        (library_id, chunk_id),
+    )
+
+
 def search_library_vectors(
     library_id: int,
     query_vector: list[float],
