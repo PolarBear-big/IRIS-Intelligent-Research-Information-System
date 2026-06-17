@@ -3936,6 +3936,7 @@ function PublicGraphPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [clonePreviewOpen, setClonePreviewOpen] = useState(false);
   const chartRef = useRef<HTMLDivElement | null>(null);
+  const clonePanelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -4079,6 +4080,21 @@ function PublicGraphPage() {
       (edge) => edge.source === selectedNode.id || edge.target === selectedNode.id
     );
   }, [graph, selectedNode]);
+
+  function scrollToClonePanel() {
+    window.setTimeout(() => {
+      clonePanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 120);
+  }
+
+  function handlePrepareClone(primaryTopicId: string) {
+    const node = graph?.nodes.find((item) => item.id === primaryTopicId) ?? null;
+    if (!node) {
+      return;
+    }
+    setSelectedNode(node);
+    scrollToClonePanel();
+  }
 
   async function handleOpenClonePreview() {
     if (!selectedNode || !selectedLibraryId) {
@@ -4272,10 +4288,7 @@ function PublicGraphPage() {
                         <Button
                           className="app-secondary-button"
                           onClick={() => {
-                            const node = graph?.nodes.find((item) => item.id === direction.primary_topic_id) ?? null;
-                            if (node) {
-                              setSelectedNode(node);
-                            }
+                            handlePrepareClone(direction.primary_topic_id);
                           }}
                         >
                           查看主题
@@ -4284,10 +4297,7 @@ function PublicGraphPage() {
                           className="primary-cta"
                           type="primary"
                           onClick={() => {
-                            const node = graph?.nodes.find((item) => item.id === direction.primary_topic_id) ?? null;
-                            if (node) {
-                              setSelectedNode(node);
-                            }
+                            handlePrepareClone(direction.primary_topic_id);
                           }}
                         >
                           准备克隆
@@ -4423,7 +4433,7 @@ function PublicGraphPage() {
                       <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前主题下暂无可克隆文献" />
                     )}
                   </div>
-                  <div className="graph-clone-panel">
+                  <div ref={clonePanelRef} className="graph-clone-panel">
                     <Text className="graph-related-title">克隆到我的知识库</Text>
                     <Select
                       size="large"
