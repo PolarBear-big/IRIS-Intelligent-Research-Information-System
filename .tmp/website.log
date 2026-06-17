@@ -3,8 +3,10 @@
 > vite --host 0.0.0.0
 
 
-  VITE v7.3.5  ready in 179 ms
+  VITE v7.3.5  ready in 177 ms
 
   ➜  Local:   http://localhost:5173/
   ➜  Network: http://10.123.30.64:5173/
+20:12:06 [vite] (client) hmr update /src/App.tsx
+20:12:19 [vite] (client) hmr update /src/styles.css
 Killed

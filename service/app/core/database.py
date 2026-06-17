@@ -191,6 +191,12 @@ def init_db() -> None:
                 FOREIGN KEY (assistant_message_id) REFERENCES messages(id) ON DELETE CASCADE,
                 FOREIGN KEY (user_message_id) REFERENCES messages(id) ON DELETE SET NULL
             );
+
+            CREATE TABLE IF NOT EXISTS graph_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             """
         )
         columns = {

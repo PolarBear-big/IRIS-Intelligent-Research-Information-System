@@ -382,6 +382,41 @@ textarea {
   margin: 0 !important;
 }
 
+.graph-direction-title-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.5;
+}
+
+.graph-direction-topic-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.graph-direction-topic-chip.primary {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.graph-direction-topic-chip.secondary {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.graph-direction-connector {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #7c8aa0;
+}
+
 .graph-direction-summary {
   margin-bottom: 10px !important;
   color: #334155 !important;

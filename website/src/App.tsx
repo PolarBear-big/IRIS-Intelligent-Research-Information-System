@@ -1256,6 +1256,20 @@ function ApplicationCreateModal(props: {
   );
 }
 
+function renderGraphDirectionTitle(direction: GraphResearchDirection) {
+  const primaryTopic = direction.topic_ids[0] ?? direction.primary_topic_id;
+  const secondaryTopic =
+    direction.topic_ids.find((topicId) => topicId !== primaryTopic) ?? direction.topic_ids[1] ?? "";
+
+  return (
+    <span className="graph-direction-title-wrap">
+      <span className="graph-direction-topic-chip primary">{primaryTopic}</span>
+      {secondaryTopic ? <span className="graph-direction-connector">交叉方向</span> : null}
+      {secondaryTopic ? <span className="graph-direction-topic-chip secondary">{secondaryTopic}</span> : null}
+    </span>
+  );
+}
+
 function ListPage(props: { activeNav: NavKey; username: string; onLogout: () => void }) {
   const { message } = AntdApp.useApp();
   const [applications, setApplications] = useState<ApplicationSummary[]>([]);
@@ -4402,7 +4416,7 @@ function PublicGraphPage(props: { username: string; onLogout: () => void }) {
                     <div key={direction.id} className="graph-direction-card">
                       <div className="graph-direction-top">
                         <Title level={5} className="graph-direction-title">
-                          {direction.title}
+                          {renderGraphDirectionTitle(direction)}
                         </Title>
                         <span className="stat-pill">{direction.package_document_count} 篇基础文献</span>
                       </div>

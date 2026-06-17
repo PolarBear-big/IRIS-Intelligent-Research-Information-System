@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import re
 from collections import Counter, defaultdict
@@ -48,16 +49,215 @@ from app.services.vector_store import (
 
 
 STOPWORDS = {
-    "this", "that", "with", "from", "have", "into", "their", "there", "these", "those",
-    "using", "based", "method", "methods", "results", "paper", "study", "approach",
-    "system", "model", "models", "analysis", "research", "data", "task", "tasks",
-    "通过", "一种", "方法", "模型", "研究", "结果", "系统", "问题", "进行", "本文", "可以",
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "could",
+    "did", "do", "does", "for", "from", "had", "has", "have", "if", "in", "into", "is",
+    "it", "its", "may", "might", "of", "on", "or", "our", "should", "than", "that", "the",
+    "their", "them", "there", "these", "they", "this", "those", "to", "was", "were", "which",
+    "while", "will", "with", "within", "would",
+    "above", "after", "again", "against", "all", "also", "among", "any", "around", "because",
+    "before", "below", "between", "both", "during", "each", "few", "more", "most", "other",
+    "over", "same", "some", "such", "than", "then", "through", "under", "until", "very",
+    "we", "you", "your", "via",
+    "using", "used", "based", "new", "novel", "proposed", "use", "show", "shows", "shown",
+    "result", "results", "paper", "papers", "study", "studies", "approach", "approaches",
+    "system", "systems", "model", "models", "analysis", "research", "researches", "data",
+    "dataset", "datasets", "task", "tasks", "method", "methods", "performance", "experiment",
+    "experiments", "evaluation", "framework", "frameworks", "problem", "problems", "application",
+    "applications", "different", "effective", "effectively", "important", "however",
+    "通过", "一种", "一些", "已经", "为了", "以及", "其中", "方法", "模型", "研究", "结果", "系统",
+    "问题", "进行", "本文", "可以", "这个", "那个", "这些", "我们", "他们", "基于", "使用", "提出",
+    "实验", "性能", "数据", "任务", "应用", "分析",
 }
+
+GRAPH_TOPIC_EMBEDDING_MODEL = "bge-m3"
+GRAPH_TOPIC_CANDIDATE_LIMIT = 80
+GRAPH_TOPIC_NODE_LIMIT = 24
+GRAPH_TOPIC_EDGE_LIMIT = 48
+GRAPH_TOPIC_SIMILARITY_THRESHOLD = 0.84
+GRAPH_CACHE_KEY_SNAPSHOT = "public_graph_snapshot"
+GRAPH_CACHE_KEY_DIRECTIONS = "public_graph_directions"
+GRAPH_CACHE_KEY_ANALYTICS = "public_graph_analytics"
+
+
+def _normalize_keyword(token: str) -> str:
+    normalized = token.strip("-_ ").lower()
+    normalized = re.sub(r"^[^a-z\u4e00-\u9fff]+|[^a-z0-9\u4e00-\u9fff]+$", "", normalized)
+    return normalized
+
+
+def _is_valid_keyword(token: str) -> bool:
+    if not token:
+        return False
+    if token in STOPWORDS:
+        return False
+    if re.fullmatch(r"\d+", token):
+        return False
+    if re.fullmatch(r"[a-z]", token):
+        return False
+    if re.fullmatch(r"[a-z]{2}", token):
+        return False
+    if token.startswith(("fig", "table", "section", "appendix")):
+        return False
+    if re.fullmatch(r"[a-z0-9\-]+", token):
+        if len(token) < 3:
+            return False
+        if token.count("-") > 2:
+            return False
+    return True
 
 
 def _extract_keywords(text: str) -> list[str]:
-    candidates = re.findall(r"[A-Za-z][A-Za-z0-9\-]{2,}|[\u4e00-\u9fff]{2,8}", text.lower())
-    return [item for item in candidates if item not in STOPWORDS]
+    english_tokens = [
+        _normalize_keyword(token)
+        for token in re.findall(r"[A-Za-z][A-Za-z0-9\-]{2,}", text)
+    ]
+    chinese_tokens = [
+        _normalize_keyword(token)
+        for token in re.findall(r"[\u4e00-\u9fff]{2,8}", text)
+    ]
+
+    filtered_english = [token for token in english_tokens if _is_valid_keyword(token)]
+    filtered_chinese = [token for token in chinese_tokens if _is_valid_keyword(token)]
+
+    phrase_counter: Counter[str] = Counter()
+    for window_size in (3, 2):
+        for index in range(len(filtered_english) - window_size + 1):
+            phrase = " ".join(filtered_english[index : index + window_size])
+            if any(part in STOPWORDS for part in phrase.split()):
+                continue
+            phrase_counter[phrase] += 1
+
+    token_counter: Counter[str] = Counter(filtered_english + filtered_chinese)
+    ranked_keywords: list[str] = []
+
+    for phrase, count in phrase_counter.most_common():
+        if count < 2 and len(phrase.split()) == 3:
+            continue
+        ranked_keywords.append(phrase)
+
+    for token, count in token_counter.most_common():
+        if count < 2 and re.fullmatch(r"[a-z0-9\-]+", token) and len(token) <= 4:
+            continue
+        ranked_keywords.append(token)
+
+    deduplicated: list[str] = []
+    seen: set[str] = set()
+    for keyword in ranked_keywords:
+        if keyword in seen:
+            continue
+        if any(keyword in existing for existing in deduplicated if " " in existing):
+            continue
+        seen.add(keyword)
+        deduplicated.append(keyword)
+
+    return deduplicated[:12]
+
+
+def _cosine_similarity(left: list[float], right: list[float]) -> float:
+    return sum(lhs * rhs for lhs, rhs in zip(left, right))
+
+
+def _cluster_graph_keywords(
+    keyword_counter: Counter[str],
+    keyword_documents: defaultdict[str, set[int]],
+    keyword_libraries: defaultdict[str, set[int]],
+    edge_counter: Counter[tuple[str, str]],
+) -> tuple[Counter[str], defaultdict[str, set[int]], defaultdict[str, set[int]], Counter[tuple[str, str]]]:
+    candidate_keywords = [
+        keyword
+        for keyword, _ in keyword_counter.most_common(GRAPH_TOPIC_CANDIDATE_LIMIT)
+    ]
+    if len(candidate_keywords) < 2:
+        return keyword_counter, keyword_documents, keyword_libraries, edge_counter
+
+    try:
+        vectors = embed_texts(GRAPH_TOPIC_EMBEDDING_MODEL, candidate_keywords)
+    except Exception:
+        return keyword_counter, keyword_documents, keyword_libraries, edge_counter
+
+    cluster_representatives: list[str] = []
+    cluster_vectors: list[list[float]] = []
+    keyword_alias_map: dict[str, str] = {}
+
+    for keyword, vector in zip(candidate_keywords, vectors):
+        best_match_index = -1
+        best_similarity = -1.0
+
+        for index, existing_vector in enumerate(cluster_vectors):
+            similarity = _cosine_similarity(vector, existing_vector)
+            if similarity > best_similarity:
+                best_similarity = similarity
+                best_match_index = index
+
+        if best_match_index >= 0 and best_similarity >= GRAPH_TOPIC_SIMILARITY_THRESHOLD:
+            keyword_alias_map[keyword] = cluster_representatives[best_match_index]
+            continue
+
+        cluster_representatives.append(keyword)
+        cluster_vectors.append(vector)
+        keyword_alias_map[keyword] = keyword
+
+    merged_counter: Counter[str] = Counter()
+    merged_documents: defaultdict[str, set[int]] = defaultdict(set)
+    merged_libraries: defaultdict[str, set[int]] = defaultdict(set)
+    merged_edges: Counter[tuple[str, str]] = Counter()
+
+    for keyword, count in keyword_counter.items():
+        canonical = keyword_alias_map.get(keyword, keyword)
+        merged_counter[canonical] += count
+        merged_documents[canonical].update(keyword_documents[keyword])
+        merged_libraries[canonical].update(keyword_libraries[keyword])
+
+    for (source, target), weight in edge_counter.items():
+        canonical_source = keyword_alias_map.get(source, source)
+        canonical_target = keyword_alias_map.get(target, target)
+        if canonical_source == canonical_target:
+            continue
+        merged_edges[tuple(sorted((canonical_source, canonical_target)))] += weight
+
+    return merged_counter, merged_documents, merged_libraries, merged_edges
+
+
+def _load_graph_cache(connection: sqlite3.Connection, cache_key: str):
+    row = connection.execute(
+        "SELECT payload_json FROM graph_cache WHERE cache_key = ?",
+        (cache_key,),
+    ).fetchone()
+    if row is None:
+        return None
+    return json.loads(row["payload_json"])
+
+
+def _save_graph_cache(connection: sqlite3.Connection, cache_key: str, payload: dict | list) -> None:
+    connection.execute(
+        """
+        INSERT INTO graph_cache (cache_key, payload_json, updated_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (cache_key, json.dumps(payload, ensure_ascii=False)),
+    )
+
+
+def _invalidate_public_graph_cache(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "DELETE FROM graph_cache WHERE cache_key IN (?, ?, ?)",
+        (
+            GRAPH_CACHE_KEY_SNAPSHOT,
+            GRAPH_CACHE_KEY_DIRECTIONS,
+            GRAPH_CACHE_KEY_ANALYTICS,
+        ),
+    )
+
+
+def _library_is_public(connection: sqlite3.Connection, library_id: int) -> bool:
+    row = connection.execute(
+        "SELECT is_public FROM libraries WHERE id = ?",
+        (library_id,),
+    ).fetchone()
+    return bool(row and row["is_public"])
 
 
 def _build_chunk_records(
@@ -163,6 +363,12 @@ def list_libraries(user_id: int) -> list[LibrarySummary]:
 
 def build_public_knowledge_graph() -> KnowledgeGraphSnapshot:
     with get_connection() as connection:
+        cached_payload = _load_graph_cache(connection, GRAPH_CACHE_KEY_SNAPSHOT)
+        if cached_payload is not None:
+            return KnowledgeGraphSnapshot(**cached_payload)
+
+    snapshot: KnowledgeGraphSnapshot
+    with get_connection() as connection:
         rows = connection.execute(
             """
             SELECT
@@ -198,7 +404,17 @@ def build_public_knowledge_graph() -> KnowledgeGraphSnapshot:
                 edge = tuple(sorted((source, target)))
                 edge_counter[edge] += 1
 
-    top_keywords = {keyword for keyword, _ in keyword_counter.most_common(24)}
+    keyword_counter, keyword_documents, keyword_libraries, edge_counter = _cluster_graph_keywords(
+        keyword_counter,
+        keyword_documents,
+        keyword_libraries,
+        edge_counter,
+    )
+
+    top_keywords = {
+        keyword
+        for keyword, _ in keyword_counter.most_common(GRAPH_TOPIC_NODE_LIMIT)
+    }
     nodes = [
         GraphNode(
             id=keyword,
@@ -207,17 +423,27 @@ def build_public_knowledge_graph() -> KnowledgeGraphSnapshot:
             document_count=len(keyword_documents[keyword]),
             library_count=len(keyword_libraries[keyword]),
         )
-        for keyword, count in keyword_counter.most_common(24)
+        for keyword, count in keyword_counter.most_common(GRAPH_TOPIC_NODE_LIMIT)
     ]
     edges = [
         GraphEdge(source=source, target=target, weight=weight)
-        for (source, target), weight in edge_counter.most_common(48)
+        for (source, target), weight in edge_counter.most_common(GRAPH_TOPIC_EDGE_LIMIT)
         if source in top_keywords and target in top_keywords and weight >= 2
     ]
-    return KnowledgeGraphSnapshot(nodes=nodes, edges=edges)
+    snapshot = KnowledgeGraphSnapshot(nodes=nodes, edges=edges)
+
+    with get_connection() as connection:
+        _save_graph_cache(connection, GRAPH_CACHE_KEY_SNAPSHOT, snapshot.model_dump())
+
+    return snapshot
 
 
 def list_public_research_directions() -> GraphResearchDirectionList:
+    with get_connection() as connection:
+        cached_payload = _load_graph_cache(connection, GRAPH_CACHE_KEY_DIRECTIONS)
+        if cached_payload is not None:
+            return GraphResearchDirectionList(**cached_payload)
+
     snapshot = build_public_knowledge_graph()
     node_map = {node.id: node for node in snapshot.nodes}
     items: list[GraphResearchDirection] = []
@@ -264,10 +490,18 @@ def list_public_research_directions() -> GraphResearchDirectionList:
         ),
         reverse=True,
     )
-    return GraphResearchDirectionList(items=items[:5])
+    result = GraphResearchDirectionList(items=items[:5])
+    with get_connection() as connection:
+        _save_graph_cache(connection, GRAPH_CACHE_KEY_DIRECTIONS, result.model_dump())
+    return result
 
 
 def get_public_graph_analytics() -> PublicGraphAnalytics:
+    with get_connection() as connection:
+        cached_payload = _load_graph_cache(connection, GRAPH_CACHE_KEY_ANALYTICS)
+        if cached_payload is not None:
+            return PublicGraphAnalytics(**cached_payload)
+
     snapshot = build_public_knowledge_graph()
     with get_connection() as connection:
         summary_row = connection.execute(
@@ -304,13 +538,16 @@ def get_public_graph_analytics() -> PublicGraphAnalytics:
     ]
     library_contributions = [GraphMetricItem(**dict(row)) for row in library_rows]
 
-    return PublicGraphAnalytics(
+    result = PublicGraphAnalytics(
         total_source_documents=summary_row["total_source_documents"] or 0,
         total_source_chunks=summary_row["total_source_chunks"] or 0,
         active_library_count=summary_row["active_library_count"] or 0,
         topic_distribution=topic_distribution,
         library_contributions=library_contributions,
     )
+    with get_connection() as connection:
+        _save_graph_cache(connection, GRAPH_CACHE_KEY_ANALYTICS, result.model_dump())
+    return result
 
 
 def list_public_topic_documents(topic_id: str) -> GraphTopicDocumentPackage:
@@ -620,6 +857,8 @@ def create_library(user_id: int, payload: LibraryCreate) -> LibrarySummary:
                     1 if payload.is_public else 0,
                 ),
             ).fetchone()
+            if payload.is_public:
+                _invalidate_public_graph_cache(connection)
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -689,6 +928,7 @@ def update_library(user_id: int, library_id: int, payload: LibraryUpdate) -> Lib
 
     try:
         with get_connection() as connection:
+            previous_public = _library_is_public(connection, library_id)
             row = connection.execute(
                 """
                 UPDATE libraries
@@ -705,6 +945,8 @@ def update_library(user_id: int, library_id: int, payload: LibraryUpdate) -> Lib
                     user_id,
                 ),
             ).fetchone()
+            if row is not None and (previous_public != payload.is_public):
+                _invalidate_public_graph_cache(connection)
     except sqlite3.IntegrityError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -728,10 +970,13 @@ def update_library(user_id: int, library_id: int, payload: LibraryUpdate) -> Lib
 
 def delete_library(user_id: int, library_id: int) -> None:
     with get_connection() as connection:
+        was_public = _library_is_public(connection, library_id)
         row = connection.execute(
             "DELETE FROM libraries WHERE id = ? AND owner_user_id = ? RETURNING id",
             (library_id, user_id),
         ).fetchone()
+        if row is not None and was_public:
+            _invalidate_public_graph_cache(connection)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Library not found.")
     delete_library_vector_index(library_id)
@@ -778,6 +1023,8 @@ def create_document(user_id: int, library_id: int, payload: DocumentCreate) -> D
             model_name=library_row["index_model"],
             chunk_records=chunk_records,
         )
+        if _library_is_public(connection, library_id) and payload.label == ChunkLabel.source:
+            _invalidate_public_graph_cache(connection)
 
     return DocumentDetail(
         id=document_row["id"],
@@ -800,6 +1047,14 @@ def update_document(user_id: int, library_id: int, document_id: int, payload: Do
 
     with get_connection() as connection:
         _get_owned_library_row(connection, user_id, library_id)
+        previous_row = connection.execute(
+            """
+            SELECT source_type
+            FROM documents
+            WHERE id = ? AND library_id = ?
+            """,
+            (document_id, library_id),
+        ).fetchone()
         document_row = connection.execute(
             """
             UPDATE documents
@@ -838,6 +1093,10 @@ def update_document(user_id: int, library_id: int, document_id: int, payload: Do
             model_name=library_row["index_model"],
             chunk_records=chunk_records,
         )
+        if _library_is_public(connection, library_id):
+            previous_source_type = previous_row["source_type"] if previous_row is not None else None
+            if previous_source_type == ChunkLabel.source.value or payload.label == ChunkLabel.source:
+                _invalidate_public_graph_cache(connection)
 
     return DocumentDetail(
         id=document_row["id"],
@@ -942,6 +1201,16 @@ def update_chunk(user_id: int, library_id: int, document_id: int, chunk_id: int,
             model_name=library_row["index_model"],
             chunk_records=[chunk_record],
         )
+        document_meta = connection.execute(
+            "SELECT source_type FROM documents WHERE id = ? AND library_id = ?",
+            (document_id, library_id),
+        ).fetchone()
+        if (
+            document_meta is not None
+            and document_meta["source_type"] == ChunkLabel.source.value
+            and _library_is_public(connection, library_id)
+        ):
+            _invalidate_public_graph_cache(connection)
         return chunk_record
 
 
@@ -1001,6 +1270,11 @@ def delete_chunk(user_id: int, library_id: int, document_id: int, chunk_id: int)
             "UPDATE documents SET content = ? WHERE id = ? AND library_id = ?",
             (content, document_id, library_id),
         )
+        if (
+            document_row["source_type"] == ChunkLabel.source.value
+            and _library_is_public(connection, library_id)
+        ):
+            _invalidate_public_graph_cache(connection)
 
     return DocumentDetail(
         id=document_row["id"],
@@ -1021,6 +1295,10 @@ def delete_chunk(user_id: int, library_id: int, document_id: int, chunk_id: int)
 def delete_document(user_id: int, library_id: int, document_id: int) -> None:
     with get_connection() as connection:
         _get_owned_library_row(connection, user_id, library_id)
+        document_row = connection.execute(
+            "SELECT source_type FROM documents WHERE id = ? AND library_id = ?",
+            (document_id, library_id),
+        ).fetchone()
         delete_document_vectors(connection, library_id, document_id)
         row = connection.execute(
             """
@@ -1030,6 +1308,13 @@ def delete_document(user_id: int, library_id: int, document_id: int) -> None:
             """,
             (document_id, library_id),
         ).fetchone()
+        if (
+            row is not None
+            and document_row is not None
+            and document_row["source_type"] == ChunkLabel.source.value
+            and _library_is_public(connection, library_id)
+        ):
+            _invalidate_public_graph_cache(connection)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
 
@@ -1083,6 +1368,8 @@ def create_parsed_document(
             model_name=library_row["index_model"],
             chunk_records=chunk_records,
         )
+        if _library_is_public(connection, library_id) and label == ChunkLabel.source:
+            _invalidate_public_graph_cache(connection)
 
     return DocumentDetail(
         id=document_row["id"],
@@ -1108,6 +1395,10 @@ def update_document_settings(
 ) -> DocumentSummary:
     with get_connection() as connection:
         _get_owned_library_row(connection, user_id, library_id)
+        previous_row = connection.execute(
+            "SELECT source_type, is_enabled FROM documents WHERE id = ? AND library_id = ?",
+            (document_id, library_id),
+        ).fetchone()
         row = connection.execute(
             """
             UPDATE documents
@@ -1125,5 +1416,12 @@ def update_document_settings(
             "SELECT COUNT(*) AS chunk_count FROM chunks WHERE document_id = ?",
             (document_id,),
         ).fetchone()
+        if (
+            previous_row is not None
+            and previous_row["source_type"] == ChunkLabel.source.value
+            and previous_row["is_enabled"] != (1 if payload.is_enabled else 0)
+            and _library_is_public(connection, library_id)
+        ):
+            _invalidate_public_graph_cache(connection)
 
     return DocumentSummary(**dict(row), chunk_count=chunk_count_row["chunk_count"])
